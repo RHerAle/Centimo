@@ -205,8 +205,8 @@ cd Centimo
 
 - **¿Tengo que descargar un modelo de 3 GB para usar Céntimo?**  
   No. Desde `v1.4.0` el APK incluye ML Kit + PaddleOCR v5 Latin (ONNX) listos offline. Descargar Gemma 4 o Qwen 3.5 es totalmente opcional.
-- **¿Cómo conecto Google Drive sin crear proyectos en Google Cloud?**  
-  En **IA/Drive**, elige la pestaña **Puente personal**, copia el script de 1 clic en `script.google.com`, impléntalo como aplicación web y pega tu URL `/exec`.
+- **¿Cómo conecto Google Drive?**  
+  En **IA/Drive → Cuenta Google**, pulsa **Conectar y sincronizar con Drive** y elige tu cuenta. La app solo pide acceso a los archivos que ella misma crea (`drive.file`). Si compilas tu propio fork con otra firma APK, también dispones del modo avanzado **Puente personal** en [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
 - **¿Pierdo mis tickets al actualizar por OTA o cambiar de móvil?**  
   No. Al actualizar por OTA se conservan todos los datos locales (con migración automática de BD), y al cambiar de móvil basta conectar tu Drive o importar un `Backup (.zip)`.
 

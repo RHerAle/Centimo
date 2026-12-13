@@ -97,9 +97,9 @@ class ReceiptAnalysisCoordinator(
             paddle.isBundledAvailable &&
             (mlKitDeterministic.needsReview || mlKitText.isBlank())
 
-        if (shouldRunPaddle && paddle != null) {
+        if (shouldRunPaddle) {
             val paddleText = try {
-                paddle.recognizeFile(imageFile)
+                paddle!!.recognizeFile(imageFile)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -266,18 +266,38 @@ class ReceiptAnalysisCoordinator(
          * prácticamente todos los artículos, evita la inferencia LLM (~15-60 s/ticket).
          */
         /**
-         * Decide si el resultado de Capa 2 (PaddleOCR v5) mejora el de Capa 1 (ML Kit).
+         * Decide si el resultado de Capa 2 (PaddleOCR v5) mejora realmente al de Capa 1 (ML Kit).
+         * Política conservadora de calidad: ML Kit tiene mejor ortografía española en tickets nítidos,
+         * así que solo aceptamos PaddleOCR si ML Kit no extrajo artículos o si PaddleOCR cuadra
+         * exactamente el ticket al céntimo sin texto corrupto ni líneas de pago coladas.
          */
         fun isSecondaryOcrBetter(primary: Receipt, secondary: Receipt): Boolean {
-            if (secondary.items.isEmpty() && primary.items.isNotEmpty()) return false
-            if (!secondary.needsReview && primary.needsReview) return true
-            if (secondary.needsReview && !primary.needsReview) return false
-            if (primary.items.isEmpty() && secondary.items.isNotEmpty()) return true
-            val pDisc = kotlin.math.abs(primary.discrepancyAmount)
-            val sDisc = kotlin.math.abs(secondary.discrepancyAmount)
-            if (secondary.total > 0.0 && primary.total <= 0.0) return true
-            if (sDisc + 0.02 < pDisc && secondary.items.size >= primary.items.size) return true
-            return secondary.items.size > primary.items.size && sDisc <= pDisc + 0.05
+            if (secondary.items.isEmpty()) return false
+            if (hasSuspiciousOcrGibberish(secondary) && primary.items.isNotEmpty()) return false
+            if (primary.items.isEmpty()) return true
+            if (primary.total <= 0.0 && secondary.total > 0.0) return true
+            return !secondary.needsReview && primary.needsReview && secondary.items.size >= primary.items.size
+        }
+
+        /**
+         * Detecta señales típicas de transcripción corrupta por OCR multilingüe:
+         * diacríticos no españoles, palabras pegadas >15 letras sin espacio o triples consonantes.
+         */
+        fun hasSuspiciousOcrGibberish(receipt: Receipt): Boolean {
+            if (receipt.items.isEmpty()) return false
+            val badItems = receipt.items.count { item ->
+                val name = item.normalizedName.trim()
+                val hasNonSpanishDiacritic = name.any { ch ->
+                    ch.code > 127 && ch !in "áéíóúüñÁÉÍÓÚÜÑ€ºª¡¿·–—"
+                }
+                val hasMergedGiantWord = name.split(' ').any { w ->
+                    w.length >= 16 && w.count { it.isLetter() } >= 15 && !w.contains('.') && !w.contains('-')
+                }
+                val hasTripleConsonant = Regex("""([bcdfghjklmnpqrstvwxyz])\1\1""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(name)
+                hasNonSpanishDiacritic || hasMergedGiantWord || hasTripleConsonant
+            }
+            return badItems >= maxOf(1, (receipt.items.size + 3) / 4)
         }
 
         fun shouldUseDeterministicFastPath(

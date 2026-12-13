@@ -95,4 +95,50 @@ class PaddleOcrAndCascadeTest {
         assertTrue(ReceiptAnalysisCoordinator.isSecondaryOcrBetter(mlKitBad, paddleGood))
         assertFalse(ReceiptAnalysisCoordinator.isSecondaryOcrBetter(paddleGood, mlKitBad))
     }
+
+    @Test
+    fun `cascade rejects garbled PaddleOCR text even if it reconciles total`() {
+        val cleanMlKit = Receipt(
+            merchantName = "Consum",
+            total = 12.13,
+            needsReview = true,
+            discrepancyAmount = 1.50,
+            items = listOf(
+                ReceiptItem(
+                    rawName = "1 PIZZA BARBACOA CONS",
+                    normalizedName = "Pizza barbacoa",
+                    category = ExpenseCategory.PLATOS_PREPARADOS,
+                    totalPrice = 3.99
+                ),
+                ReceiptItem(
+                    rawName = "1 OREJA PRECOCINADA",
+                    normalizedName = "Oreja precocinada",
+                    category = ExpenseCategory.PLATOS_PREPARADOS,
+                    totalPrice = 4.60
+                )
+            )
+        )
+        val garbledPaddle = Receipt(
+            merchantName = "Consum",
+            total = 12.13,
+            needsReview = false,
+            discrepancyAmount = 0.0,
+            items = listOf(
+                ReceiptItem(
+                    rawName = "1 PTZEABARBACOAONS",
+                    normalizedName = "Ptzeabarbacoaons",
+                    category = ExpenseCategory.DESPENSA_PASTA,
+                    totalPrice = 3.99
+                ),
+                ReceiptItem(
+                    rawName = "1 OREJA PRECCCINADA",
+                    normalizedName = "Oreja precccinada",
+                    category = ExpenseCategory.DESPENSA_PASTA,
+                    totalPrice = 4.60
+                )
+            )
+        )
+        assertTrue(ReceiptAnalysisCoordinator.hasSuspiciousOcrGibberish(garbledPaddle))
+        assertFalse(ReceiptAnalysisCoordinator.isSecondaryOcrBetter(cleanMlKit, garbledPaddle))
+    }
 }

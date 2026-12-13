@@ -60,9 +60,11 @@ class PaddleOcrEngine(private val context: Context) {
     }
 
     suspend fun recognizeFile(imageFile: File): String = withContext(Dispatchers.Default) {
-        val bitmap = decodeOrientedBitmap(imageFile, maxDimension = 2000) ?: return@withContext ""
+        val bitmap = decodeOrientedBitmap(imageFile, maxDimension = 2200) ?: return@withContext ""
         try {
-            recognizeBitmap(bitmap, enhanceContrast = true)
+            // Evitamos estirar contraste de forma agresiva: en tickets bien iluminados
+            // recortaba trazos finos (r, i, o, z) y generaba erratas ortográficas.
+            recognizeBitmap(bitmap, enhanceContrast = false)
         } finally {
             bitmap.recycle()
         }
@@ -213,11 +215,12 @@ class PaddleOcrEngine(private val context: Context) {
         bitmap: Bitmap,
         box: DetectedBox
     ): CtcDecodeResult {
-        val pad = 2
-        val left = (box.left - pad).coerceIn(0, bitmap.width - 1)
-        val top = (box.top - pad).coerceIn(0, bitmap.height - 1)
-        val right = (box.right + pad).coerceIn(left + 1, bitmap.width)
-        val bottom = (box.bottom + pad).coerceIn(top + 1, bitmap.height)
+        val padX = 6
+        val padY = 4
+        val left = (box.left - padX).coerceIn(0, bitmap.width - 1)
+        val top = (box.top - padY).coerceIn(0, bitmap.height - 1)
+        val right = (box.right + padX).coerceIn(left + 1, bitmap.width)
+        val bottom = (box.bottom + padY).coerceIn(top + 1, bitmap.height)
         val cropW = right - left
         val cropH = bottom - top
         if (cropW < 3 || cropH < 3) return CtcDecodeResult("", 0f)
@@ -326,14 +329,14 @@ class PaddleOcrEngine(private val context: Context) {
         const val REC_FILE = "rec_latin.onnx"
         const val DICT_FILE = "latin_dict.txt"
 
-        private const val DET_MAX_SIDE = 1280f
+        private const val DET_MAX_SIDE = 1600f
         private const val DET_BIN_THRESH = 0.30f
-        private const val DET_BOX_THRESH = 0.50f
+        private const val DET_BOX_THRESH = 0.55f
         private const val DET_UNCLIP_RATIO = 1.6f
         private const val REC_IMG_HEIGHT = 48
         private const val REC_MIN_WIDTH = 32
-        private const val REC_MAX_WIDTH = 640
-        private const val REC_MIN_CONFIDENCE = 0.45f
+        private const val REC_MAX_WIDTH = 960
+        private const val REC_MIN_CONFIDENCE = 0.62f
         private const val MAX_BOXES_PER_RECEIPT = 220
 
         /**

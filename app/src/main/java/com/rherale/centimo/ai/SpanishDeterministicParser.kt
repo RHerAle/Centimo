@@ -6,7 +6,9 @@ import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
 import com.rherale.centimo.domain.ValenciaStoreNormalizer
+import java.text.Normalizer
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -51,7 +53,14 @@ object SpanishDeterministicParser {
         Regex("""\bPRE SIN CAS\.?\s*PIEL\b""", RegexOption.IGNORE_CASE) to "Preparado sin cáscara ni piel",
         Regex("""\bBOLSA COMPRA RECICL\b""", RegexOption.IGNORE_CASE) to "Bolsa de compra reciclada",
         Regex("""\bFUET\s+ESPETEC(?:\s+EXTRA)?[a-zA-Z]?\b""", RegexOption.IGNORE_CASE) to "Fuet espetec extra",
-        Regex("""^PLUMA$""", RegexOption.IGNORE_CASE) to "Pluma ibérica de cerdo"
+        Regex("""^PLUMA$""", RegexOption.IGNORE_CASE) to "Pluma ibérica de cerdo",
+        Regex("""\bAC\.?\s*OL\.?\s*VG\.?\s*EX\.?\s*1\s*L\b""", RegexOption.IGNORE_CASE) to "Aceite de oliva virgen extra 1L",
+        Regex("""\bAC\.?\s*OL\.?\s*VG\.?\s*EX\.?\b""", RegexOption.IGNORE_CASE) to "Aceite de oliva virgen extra",
+        Regex("""\bABRILLANTADOR\s+LAVAV\.?\b""", RegexOption.IGNORE_CASE) to "Abrillantador lavavajillas",
+        Regex("""\bCH\.?\s*HYDRA\s+PANTENE\b""", RegexOption.IGNORE_CASE) to "Champú Hydra Pantene",
+        Regex("""\bSALTE\.?\s*CAMPESTRE\s+CON(?:S(?:UM)?)?\.?\b""", RegexOption.IGNORE_CASE) to "Salteado campestre",
+        Regex("""\bOREJA\s+PRE[CO]{2,3}INADA\b""", RegexOption.IGNORE_CASE) to "Oreja precocinada",
+        Regex("""\bP[TI]Z[EA]{1,2}\s*A?BARBACOA\w*\b""", RegexOption.IGNORE_CASE) to "Pizza barbacoa"
     )
 
     private val nonItemLineKeywords = listOf(
@@ -95,7 +104,8 @@ object SpanishDeterministicParser {
         val paymentMethod = extractPaymentMethod(rawOcrText)
         val total = extractTotal(lines)
         val taxTotal = extractTaxTotal(lines)
-        val items = extractItems(lines, storeInfo.merchantName, storeInfo.receiptType, categoryRules)
+        val rawItems = extractItems(lines, storeInfo.merchantName, storeInfo.receiptType, categoryRules)
+        val items = pruneTrailingPaymentOrTotalItems(rawItems, total)
 
         val discountTotal = items.filter { it.totalPrice < 0.0 }.sumOf { abs(it.totalPrice) }
         val itemsSum = items.sumOf { it.totalPrice }
@@ -280,7 +290,10 @@ object SpanishDeterministicParser {
             }
 
             if (line.all { it == '-' || it == '=' || it == '*' || it == ' ' }) continue
-            if (isNonItemLine(upper)) continue
+            if (isNonItemLine(upper)) {
+                if (items.isNotEmpty() && isPaymentOrSummaryFooter(upper)) break
+                continue
+            }
 
             // Lidl weighted detail line: "0,906 kg x 6,19 EUR/kg"
             Regex("""^(\d+[.,]\d+)\s*kg\s*[xX×]\s*(\d+[.,]\d{2})\s*EUR/kg""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
@@ -440,8 +453,77 @@ object SpanishDeterministicParser {
         return null
     }
 
-    private fun isNonItemLine(upper: String): Boolean =
-        nonItemLineKeywords.any { it in upper }
+    private fun isNonItemLine(upper: String): Boolean {
+        val clean = stripAccentsUpper(upper)
+        if (nonItemLineKeywords.any { stripAccentsUpper(it) in clean }) return true
+        return isPaymentOrSummaryFooter(clean)
+    }
+
+    /**
+     * Detecta líneas de pago o cierre aunque el OCR haya corrompido varias letras
+     * (p. ej. "TSJETA BANZARTÁ", "TARAETA BANCARZA", "T0TAL", "EFECTlVO").
+     */
+    fun isPaymentOrSummaryFooter(text: String): Boolean {
+        val clean = stripAccentsUpper(text)
+        if (
+            "TARJETA" in clean || "BANCARIA" in clean || "DATAPHONE" in clean || "DATAFONO" in clean ||
+            "EFECTIVO" in clean || "ENTREGADO" in clean || "A PAGAR" in clean || "IMPORTE" in clean
+        ) return true
+
+        val words = clean.split(Regex("""[^A-Z0-9]+""")).filter { it.length >= 4 }
+        if (words.isEmpty()) return false
+
+        val hasTarjetaLike = words.any { levenshtein(it, "TARJETA") <= 2 || it.startsWith("TARJ") }
+        val hasBancariaLike = words.any { levenshtein(it, "BANCARIA") <= 2 || it.startsWith("BANCA") || it.startsWith("BANZA") }
+        if (hasTarjetaLike && hasBancariaLike) return true
+        if (words.size <= 3 && (hasTarjetaLike || hasBancariaLike)) return true
+
+        val fuzzyFooterTokens = listOf("EFECTIVO", "SUBTOTAL", "ENTREGADO", "MASTERCARD", "CONTACTLESS", "DEVOLUCION")
+        return words.size <= 3 && words.any { w -> fuzzyFooterTokens.any { target -> levenshtein(w, target) <= 1 } }
+    }
+
+    private fun pruneTrailingPaymentOrTotalItems(items: List<ReceiptItem>, receiptTotal: Double): List<ReceiptItem> {
+        if (items.isEmpty()) return items
+        val filtered = items.filterNot { item ->
+            isPaymentOrSummaryFooter(item.rawName) || isPaymentOrSummaryFooter(item.normalizedName)
+        }.toMutableList()
+        // En tickets con varios artículos, si la última línea coincide exactamente con el total
+        // y suma lo mismo que el resto, es una línea de total/pago mal leída por OCR.
+        while (filtered.size >= 2 && receiptTotal > 0.0) {
+            val last = filtered.last()
+            val restSum = filtered.dropLast(1).sumOf { it.totalPrice }
+            if (abs(last.totalPrice - receiptTotal) <= 0.02 && abs(restSum - receiptTotal) <= 0.05) {
+                filtered.removeAt(filtered.lastIndex)
+            } else {
+                break
+            }
+        }
+        return filtered
+    }
+
+    fun stripAccentsUpper(text: String): String {
+        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
+        return decomposed.replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "").uppercase()
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[b.length]
+    }
 
     fun buildItem(
         rawName: String,
@@ -529,7 +611,52 @@ object SpanishDeterministicParser {
             .replace(Regex("""\bCONS(?:UM)?\.?$""", RegexOption.IGNORE_CASE), "")
             .trim()
             .ifBlank { text }
-        return cleaned.lowercase().replaceFirstChar { it.uppercase() }
+        return cleaned
+            .lowercase()
+            .replace(Regex("""\bnoquis\b"""), "ñoquis")
+            .replace(Regex("""\bprecccinada\b"""), "precocinada")
+            .replaceFirstChar { it.uppercase() }
+    }
+
+    /**
+     * Limpia y re-clasifica en milisegundos una factura ya guardada:
+     * elimina líneas de pago/cierre coladas por OCR, normaliza abreviaturas,
+     * sanea unitPrice y re-aplica el diccionario español + diccionario personal.
+     */
+    fun cleanupAndRecategorizeReceipt(
+        receipt: Receipt,
+        categoryRules: List<CategoryRule>
+    ): Receipt {
+        val cleanedItems = receipt.items.mapNotNull { item ->
+            if (isPaymentOrSummaryFooter(item.rawName) || isPaymentOrSummaryFooter(item.normalizedName)) {
+                return@mapNotNull null
+            }
+            val sourceName = item.rawName.ifBlank { item.normalizedName }
+            val matchedRule = findMatchingRule(sourceName, item.normalizedName, categoryRules)
+            val renormalized = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: normalizeProductName(sourceName)
+            val (newCat, newSub) = if (matchedRule != null) {
+                matchedRule.category to matchedRule.subcategory
+            } else {
+                val dict = categorizeProduct(sourceName, renormalized, item.totalPrice, emptyList(), receipt.receiptType)
+                if (dict.second != "General") dict else item.category to item.subcategory
+            }
+            item.copy(
+                normalizedName = renormalized,
+                category = newCat,
+                subcategory = newSub,
+                unitPrice = sanitizeUnitPrice(item.quantity, item.unitPrice, item.totalPrice)
+            )
+        }
+        val pruned = pruneTrailingPaymentOrTotalItems(cleanedItems, receipt.total)
+        val itemsSum = pruned.sumOf { it.totalPrice }
+        val discrepancy = round2(receipt.total - itemsSum)
+        val needsReview = abs(discrepancy) > 0.03 || pruned.isEmpty() || receipt.total <= 0.0
+        return receipt.copy(
+            items = pruned,
+            discrepancyAmount = discrepancy,
+            needsReview = needsReview
+        )
     }
 
     fun categorizeProduct(
@@ -539,8 +666,8 @@ object SpanishDeterministicParser {
         categoryRules: List<CategoryRule> = emptyList(),
         receiptType: ReceiptType = ReceiptType.SUPERMERCADO
     ): Pair<ExpenseCategory, String> {
-        val normUpper = normalizedName.uppercase()
-        val rawUpper = rawName.uppercase()
+        val normUpper = stripAccentsUpper(normalizedName)
+        val rawUpper = stripAccentsUpper(rawName)
 
         // 1) User learned overrides always take top priority
         findMatchingRule(rawName, normalizedName, categoryRules)?.let {
@@ -555,9 +682,9 @@ object SpanishDeterministicParser {
 
         return when {
             // Gasolina y Transporte
-            receiptType == ReceiptType.GASOLINERA && anyIn(haystack, "GASOLINA", "GASOLEO", "GASÓLEO", "DIESEL", "DIÉSEL", "SP95", "SP98", "EFITEC", "OPTIMA", "ADBLUE", "LAVADO") ->
+            receiptType == ReceiptType.GASOLINERA && anyIn(haystack, "GASOLINA", "GASOLEO", "DIESEL", "SP95", "SP98", "EFITEC", "OPTIMA", "ADBLUE", "LAVADO") ->
                 ExpenseCategory.COMBUSTIBLE_TRANSPORTE to "Carburante"
-            anyIn(haystack, "GASOLINA", "GASOLEO", "GASÓLEO", "DIESEL E", "SP95", "SP98", "EFITEC", "COMBUSTIBLE", "PEAJE") ->
+            anyIn(haystack, "GASOLINA", "GASOLEO", "DIESEL E", "SP95", "SP98", "EFITEC", "COMBUSTIBLE", "PEAJE") ->
                 ExpenseCategory.COMBUSTIBLE_TRANSPORTE to "Movilidad"
 
             // Farmacia y Parafarmacia
@@ -565,78 +692,94 @@ object SpanishDeterministicParser {
                 ExpenseCategory.FARMACIA_SALUD to "Farmacia"
 
             // Restauración / Bares (cuando el comercio es bar/restaurante o son conceptos hosteleros claros)
-            receiptType == ReceiptType.RESTAURANTE_BAR || anyIn(haystack, "MENU DEL DIA", "MENÚ DEL DÍA", "CAÑA", "TERCIO", "DOBLE", "CORTADO", "CARAJILLO", "BOCATA", "TAPA ", "TAPAS", "RACION", "RACIÓN", "A LA BRASA", " BRASA", "PAELLA", "PROPINA", "CUBIERTO") ->
+            receiptType == ReceiptType.RESTAURANTE_BAR || anyIn(haystack, "MENU DEL DIA", "CANA ", "TERCIO", "DOBLE", "CORTADO", "CARAJILLO", "BOCATA", "TAPA ", "TAPAS", "RACION", "A LA BRASA", " BRASA", "PROPINA", "CUBIERTO") ->
                 ExpenseCategory.RESTAURACION_BARES to "Restauración"
 
             // Higiene Personal
-            anyIn(haystack, "DENT.", "DENTIFRICO", "DENTÍFRICO", "COLGATE", "GEL ", "GEL BANO", "GEL BAÑO",
-                "CHAMPU", "CHAMPÚ", "DESODORANTE", "DEO ", "PAPEL HIGIEN", "PAPEL HIGIÉN", "CEPILLO", "CREMA FACIAL", "DERMO") ->
+            anyIn(haystack, "DENT.", "DENTIFRICO", "COLGATE", "ORAL-B", "SENSODYNE", "LISTERINE",
+                "GEL ", "GEL BANO", "CHAMPU", "CH.", "CH HYDRA", "CH ANTICASPA", "PANTENE", "H&S", "GARNIER", "LOREAL",
+                "DOVE", "NIVEA", "SANEX", "REXONA", "DESODORANTE", "DEO ", "PAPEL HIGIEN", "CEPILLO",
+                "CREMA FACIAL", "DERMO", "ACONDICIONADOR", "JABON", "TOALLITA", "COMPRESA", "TAMPON",
+                "CUCHILLA", "GILLETTE", "COLONIA") ->
                 ExpenseCategory.HIGIENE_PERSONAL to "Cuidado personal"
 
             // Limpieza y Hogar
-            anyIn(haystack, "LAVAVAJ", "SAL LAVAV", "DELTASAL", "ROLLO COCINA", "FREGASUEL", "LEJIA", "LEJÍA",
-                "DETERGENTE", "SUAVIZANTE", "SANYTOL", "ESTROPAJO", "BICARBONATO", "BOLSA ", "BOLSAS",
-                "BASURA", "SERVILLETA", "VASOS CARTON", "PARKING") ->
+            anyIn(haystack, "LAVAV", "ABRILLANTADOR", "DELTASAL", "FAIRY", "FINISH", "SOMAT",
+                "ROLLO COCINA", "PAPEL COCINA", "SCOTTEX", "COLHOGAR", "RENOVA", "FREGASUEL", "LEJIA",
+                "DETERGENTE", "ARIEL", "DIXAN", "SKIP", "PERLAN", "NORIT", "SUAVIZANTE", "MIMOSIN",
+                "VERNEL", "SANYTOL", "DON LIMPIO", "KH7", "KH-7", "VILEDA", "ESTROPAJO", "BAYETA",
+                "BICARBONATO", "BOLSA ", "BOLSAS", "BASURA", "SERVILLETA", "VASOS CARTON",
+                "ALBAL", "PAPEL ALUMINIO", "FILM TRANSP", "AMBIENTADOR", "INSECTICIDA", "PARKING") ->
                 ExpenseCategory.LIMPIEZA_HOGAR to "Limpieza y consumibles"
 
             // Bazar, Ropa y Otros
-            anyIn(haystack, "SARTEN", "SARTÉN", "SOUQUET", "CALCETIN", "CALCETÍN", "FUNDA", "AIRTAG",
-                "CAZUELA", "CUCHILLO", "CAMISETA", "PANTALON", "ZAPAT") ->
+            anyIn(haystack, "SARTEN", "RALLADOR", "PELADOR", "COLADOR", "TUPPER", "TAPER", "HERMETICO",
+                "OLLA", "CACEROLA", "CAZUELA", "CUCHILLO", "TIJERA", "ESPATULA", "PINZA", "PERCHA",
+                "SOUQUET", "CALCETIN", "FUNDA", "AIRTAG", "CAMISETA", "PANTALON", "ZAPAT",
+                "VELA", "PILA ", "PILAS", "BOMBILLA", "PARAGUAS", "CUADERNO") ->
                 ExpenseCategory.BAZAR_ROPA_OTROS to "Bazar y moda"
 
             // Platos preparados & congelados
-            anyIn(haystack, "PIZZA", "YAKISOBA", "FIDEOS", "RAVI.", "RAVIOLI", "SALTEAR Y LISTO",
-                "SALTEADO", "SALT.CAMPESTRE", "SALT.TRAD", "EMPANADA", "CROQUETA", "LASAÑA",
-                "TORTILLA", "SAN JACOBO", "CARRILLERA", "TEMPU", "TEMPURA", "PRECOC", "GOURMET", "HIELO", "CUBITOS") ->
+            anyIn(haystack, "PIZZA", "PTZ", "BARBACOA", "YAKISOBA", "FIDEOS", "RAVI.", "RAVIOLI",
+                "NOQUIS", "GNOCCHI", "ARROZ A BANDA", "PAELLA", "SALTEAR Y LISTO", "SALTEADO",
+                "SALTE ", "SALT.CAMPESTRE", "SALT.TRAD", "EMPANADA", "CROQUETA", "LASANA", "CANELON",
+                "TORTILLA", "SAN JACOBO", "CARRILLERA", "TEMPU", "TEMPURA", "PRECOC", "PRECCC",
+                "OREJA PRE", "CALLOS", "FABADA", "GAZPACHO", "SALMOREJO", "HUMMUS", "GUACAMOLE",
+                "SUSHI", "GYOZA", "NUGGET", "ENSALADILLA", "GOURMET", "HIELO", "CUBITOS") ->
                 ExpenseCategory.PLATOS_PREPARADOS to "Platos preparados"
 
             // Bebidas
             anyIn(haystack, "AGUA", "CERVEZA", "AMSTEL", "MAHOU", "ESTRELLA", "VINO", "REFRESCO",
-                "COCA", "FANTA", "ZUMO", "CAFE", "CAFÉ", "LECHE VEGETAL", "BEBIDA", "TE ") ->
+                "COCA", "FANTA", "ZUMO", "CAFE", "LECHE VEGETAL", "BEBIDA", "TE ", "INFUSION") ->
                 ExpenseCategory.BEBIDAS to if ("CERVEZA" in haystack || "VINO" in haystack) "Cerveza y vino" else "Agua y bebidas"
 
             // Carnicería, Charcutería y Pescadería
-            anyIn(haystack, "OSSO-BUCO", "OSOBUCO", "AÑOJO", "VACUNO", "PICADA", "SECRETO", "PAPADA",
+            anyIn(haystack, "OSSO-BUCO", "OSOBUCO", "ANOJO", "VACUNO", "PICADA", "SECRETO", "PAPADA",
                 "TAQUITO", "ENTRECOT", "CACHOPO", "BURGER", "HAMBURGUESA", "PECHUGA", "POLLO",
-                "LOMO", "FILETE", "JAMON", "JAMÓN", "BACON", "BEICON", "CABEZA LOMO", "CHORIZO",
-                "FUET", "ESPETEC", "SECALLONA", "LONGANIZA", "SALCHICHON", "SALCHICHÓN",
-                "PLUMA", "PRESA", "LAGARTO", "SOLOMILLO", "COSTILLA", "CHULETA", "CHULETON", "CHULETÓN",
+                "LOMO", "FILETE", "JAMON", "BACON", "BEICON", "LONCHAS", "CABEZA LOMO", "CHORIZO",
+                "FUET", "ESPETEC", "SECALLONA", "LONGANIZA", "SALCHICHON",
+                "PLUMA", "PRESA", "LAGARTO", "SOLOMILLO", "COSTILLA", "CHULETA", "CHULETON",
                 "PANCETA", "CHISTORRA", "MORCILLA", "SOBRASADA", "BUTIFARRA", "BOTIFARRA",
-                "LACON", "LACÓN", "CECINA", "PASTRAMI", "MORTADELA", "CHOPED", "CHOPPED",
+                "LACON", "CECINA", "PASTRAMI", "MORTADELA", "CHOPED", "CHOPPED", "OREJA",
                 "PAVO", "PALETA", "TERNERA", "CORDERO", "CONEJO", "ALITAS", "CONTRAMUSLO", "MUSLO",
-                "ALBONDIGA", "ALBÓNDIGA", "SALCHICHA", "FRANKFURT", "CODILLO", "MOLLEJA", "CERDO", "IBERICO", "IBÉRICO",
-                "SALMON", "SALMÓN", "ATUN", "ATÚN", "MERLUZA", "GAMBA", "BACALAO", "DORADA",
-                "LUBINA", "CALAMAR", "PULPO", "MEJILLON", "MEJILLÓN", "LANGOSTINO", "BOQUERON",
-                "BOQUERÓN", "SARDINA", "SEPIA", "TRUCHA", "EMPERADOR", "RAPE", "CABALLA", "CARNE", "PESCADO") ->
+                "ALBONDIGA", "SALCHICHA", "FRANKFURT", "CODILLO", "MOLLEJA", "CERDO", "IBERICO",
+                "PATE", "FOIE", "SALMON", "ATUN", "MERLUZA", "GAMBA", "BACALAO", "DORADA",
+                "LUBINA", "CALAMAR", "PULPO", "MEJILLON", "LANGOSTINO", "BOQUERON",
+                "SARDINA", "ANCHOA", "SEPIA", "TRUCHA", "EMPERADOR", "RAPE", "CABALLA", "GULAS",
+                "SURIMI", "BONITO", "CARNE", "PESCADO") ->
                 ExpenseCategory.CARNICERIA_PESCADERIA to "Carne y pescado"
 
             // Frutas y Verduras
-            anyIn(haystack, "PIÑA", "UVA", "PIMIENTO", "ALCACHOFA", "ALCACHOF", "APIO", "ZANAHORIA",
-                "PEREJIL", "TOMATE", "PATATA", "CEBOLLA", "AJO", "PLATANO", "PLÁTANO", "MANZANA",
-                "NARANJA", "BERENJENA", "CALABACIN", "CALABACÍN", "LECHUGA", "ENSALADA", "ESPINACA",
-                "AGUACATE", "FRUTA", "VERDURA", "PRE SIN CAS") ->
+            anyIn(haystack, "PINA", "UVA", "MELON", "SANDIA", "FRESA", "CEREZA", "MELOCOTON",
+                "NECTARINA", "PARAGUAYO", "CIRUELA", "PERA", "KIWI", "MANGO", "MANDARINA",
+                "CLEMENTINA", "LIMON", "LIMA", "POMELO", "GRANADA", "CAQUI", "KAKI", "ARANDANO",
+                "FRAMBUESA", "PIMIENTO", "ALCACHOFA", "ALCACHOF", "APIO", "ZANAHORIA",
+                "PEREJIL", "TOMATE", "PATATA", "CEBOLLA", "AJO", "PLATANO", "MANZANA",
+                "NARANJA", "BERENJENA", "CALABACIN", "CALABAZA", "BONIATO", "LECHUGA", "ENSALADA",
+                "ESPINACA", "RUCULA", "CANONIGO", "BROCOLI", "COLIFLOR", "JUDIA VERDE", "PUERRO",
+                "PEPINO", "CHAMPINON", "SETA", "ESPARRAGO", "AGUACATE", "FRUTA", "VERDURA", "PRE SIN CAS") ->
                 ExpenseCategory.FRUTAS_VERDURAS to "Fruta y verdura fresca"
 
             // Lácteos y Huevos
             anyIn(haystack, "QUESO", "Q.TIERNO", "Q.GRANA", "GRANA PADANO", "MOZZARELLA", "YOGUR",
-                "YOG.", "LECHE", "HUEVO", "MANTEQUILLA", "NATA", "KEFIR", "KÉFIR", "NATILLAS") ->
+                "YOG.", "LECHE", "HUEVO", "MANTEQUILLA", "NATA", "KEFIR", "NATILLAS", "CUAJADA", "REQUESON") ->
                 ExpenseCategory.LACTEOS_HUEVOS to "Lácteos y huevos"
 
             // Panadería y Bollería
             anyIn(haystack, "PAN ", "PAN.", "BOCADILLO", "BRETZEL", "PRETZEL", "CROISSANT",
-                "BRIOCHE", "NAPOLITANA", "MAGDALENA", "BOREK", "BAGUETTE", "PANECILLO") ->
+                "BRIOCHE", "NAPOLITANA", "MAGDALENA", "BOREK", "BAGUETTE", "PANECILLO", "BIZCOCHO", "ROSQUILLA") ->
                 ExpenseCategory.PANADERIA_BOLLERIA to "Panadería y horno"
 
             // Snacks y Dulces
             anyIn(haystack, "ALMENDRA", "FRUTOS SECOS", "CACAHUETE", "NUEZ", "NUECES", "CHOCO",
-                "SUCHARD", "PATATAS FRITAS", "SNACK", "GALLETA", "CARAMELO", "HELADO", "PISTACHO") ->
+                "SUCHARD", "PATATAS FRITAS", "SNACK", "GALLETA", "CARAMELO", "HELADO", "PISTACHO", "ANACARDO") ->
                 ExpenseCategory.SNACKS_DULCES to "Frutos secos y dulces"
 
             // Despensa y Pasta
-            anyIn(haystack, "ARROZ", "PASTA", "TAGLIAT", "ARRABBIATA", "PESTO", "SALSA", "SOJA",
-                "OSTRAS", "VINAG", "ACEITE", "AC.OLIV", "TOMATE FR", "T.FRIT", "TOMATE RALLADO",
-                "SAL ", "AZUCAR", "AZÚCAR", "HARINA", "LEGUMBR", "LENTEJA", "GARBANZO", "ALUBIA",
-                "CONSERVA", "AC.MANZ") ->
+            anyIn(haystack, "ARROZ", "PASTA", "MACARRON", "ESPAGUETI", "TAGLIAT", "ARRABBIATA",
+                "PESTO", "SALSA", "SOJA", "OSTRAS", "VINAG", "ACEITE", "AC.OL", "AOVE",
+                "TOMATE FR", "T.FRIT", "TOMATE RALLADO", "SAL ", "AZUCAR", "HARINA",
+                "LEGUMBR", "LENTEJA", "GARBANZO", "ALUBIA", "CONSERVA", "AC.MANZ", "MIEL", "MERMELADA", "CEREALES", "AVENA") ->
                 ExpenseCategory.DESPENSA_PASTA to "Despensa y salsas"
 
             else -> ExpenseCategory.DESPENSA_PASTA to "General"

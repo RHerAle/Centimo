@@ -59,13 +59,15 @@ object ReceiptJsonParser {
             val llmSubcategory = obj.optString("subcategory", "").trim()
                 .ifBlank { llmCategory.defaultSubcategory }
 
+            // Descartar líneas de pago/cierre coladas como producto (p. ej. "Tarjeta bancaria")
+            if (SpanishDeterministicParser.isPaymentOrSummaryFooter(rawName) ||
+                SpanishDeterministicParser.isPaymentOrSummaryFooter(normName)
+            ) continue
+
             // Regla del usuario (Mi diccionario personal) tiene prioridad sobre la predicción del modelo
             val matchedRule = SpanishDeterministicParser.findMatchingRule(rawName, normName, categoryRules)
 
             val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: normName
-            val finalCategory = matchedRule?.category ?: llmCategory
-            val finalSubcategory = matchedRule?.subcategory ?: llmSubcategory
-
             val qty = (readNumber(obj, "quantity") ?: 1.0).let { if (it <= 0.0) 1.0 else it }
             val unit = obj.optString("unit", "ud").trim().ifBlank { "ud" }
             val rawUnitPrice = readNumber(obj, "unitPrice")
@@ -73,6 +75,20 @@ object ReceiptJsonParser {
             val totalPrice = round2(readNumber(obj, "totalPrice") ?: 0.0)
             val safeUnitPrice = SpanishDeterministicParser.sanitizeUnitPrice(qty, rawUnitPrice, totalPrice)
             val ivaPercent = readNumber(obj, "ivaPercent")
+
+            // Si el modelo devolvió genérico (Despensa/Bazar) pero el diccionario español reconoce
+            // el producto con seguridad (p. ej. Rollo cocina, Bacón, Abrillantador), prevalece el diccionario.
+            val dictMatch = if (matchedRule == null &&
+                (llmCategory == ExpenseCategory.DESPENSA_PASTA || llmCategory == ExpenseCategory.BAZAR_ROPA_OTROS)
+            ) {
+                SpanishDeterministicParser.categorizeProduct(rawName, finalName, totalPrice, emptyList(), storeInfo.receiptType)
+                    .takeIf { it.second != "General" }
+            } else {
+                null
+            }
+
+            val finalCategory = matchedRule?.category ?: dictMatch?.first ?: llmCategory
+            val finalSubcategory = matchedRule?.subcategory ?: dictMatch?.second ?: llmSubcategory
 
             parsedItems.add(
                 ReceiptItem(

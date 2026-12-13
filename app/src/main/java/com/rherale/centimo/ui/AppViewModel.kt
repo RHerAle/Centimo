@@ -675,6 +675,94 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Limpia y re-clasifica todas las facturas en segundos (sin LLM):
+     * - Si una factura vino de PaddleOCR y conserva la foto local, la re-lee con ML Kit limpio.
+     * - Elimina líneas de pago coladas ("Tarjeta bancaria", etc.), expande abreviaturas,
+     *   sanea unitPrice y re-aplica el diccionario español + Mi diccionario personal.
+     */
+    fun cleanAndRecategorizeAllReceipts() {
+        val list = receipts.value
+        if (list.isEmpty()) {
+            _statusMessage.value = "No hay facturas guardadas todavía."
+            return
+        }
+        batchJob?.cancel()
+        batchJob = viewModelScope.launch {
+            val total = list.size
+            val rules = categoryRules.value
+            var updated = 0
+            var removedPaymentLines = 0
+            list.forEachIndexed { idx, r ->
+                _batchProgress.value = BatchProgress(
+                    isRunning = true,
+                    title = "Limpiando facturas (${idx + 1}/$total)",
+                    current = idx + 1,
+                    total = total,
+                    importedCount = updated,
+                    currentLabel = "${r.merchantName} · ${r.dateIso}",
+                    engineStatusLabel = "Motor: OCR limpio + diccionario español"
+                )
+                try {
+                    val beforeCount = r.items.size
+                    val imgFile = r.imagePath.takeIf { it.isNotBlank() }?.let { File(it) }
+                    val cleaned = if (r.analysisEngine.startsWith("paddleocr") && imgFile != null && imgFile.exists()) {
+                        val mlText = runCatching { ocrEngine.recognizeFile(imgFile) }.getOrDefault("")
+                        if (mlText.isNotBlank()) {
+                            val reparsed = SpanishDeterministicParser.parse(
+                                rawOcrText = mlText,
+                                imagePath = r.imagePath,
+                                imageSha256 = r.imageSha256,
+                                categoryRules = rules
+                            )
+                            if (reparsed.items.isNotEmpty()) {
+                                reparsed.copy(
+                                    id = r.id,
+                                    syncUid = r.resolvedSyncUid,
+                                    drivePhotoFileId = r.drivePhotoFileId,
+                                    drivePhotoLink = r.drivePhotoLink,
+                                    isSharedHousehold = r.isSharedHousehold,
+                                    createdAt = r.createdAt,
+                                    analysisEngine = if (!reparsed.needsReview) "ocr-verificado" else "ocr-heuristico"
+                                )
+                            } else {
+                                SpanishDeterministicParser.cleanupAndRecategorizeReceipt(r, rules)
+                            }
+                        } else {
+                            SpanishDeterministicParser.cleanupAndRecategorizeReceipt(r, rules)
+                        }
+                    } else {
+                        SpanishDeterministicParser.cleanupAndRecategorizeReceipt(r, rules)
+                    }
+                    if (cleaned.items != r.items || cleaned.analysisEngine != r.analysisEngine) {
+                        if (cleaned.items.size < beforeCount) {
+                            removedPaymentLines += (beforeCount - cleaned.items.size)
+                        }
+                        repository.updateReceipt(cleaned)
+                        updated++
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Continuar con el resto de facturas
+                }
+            }
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
+            _batchProgress.value = BatchProgress(
+                isRunning = false,
+                title = "Limpieza completada",
+                current = total,
+                total = total,
+                importedCount = updated,
+                completedMessage = buildString {
+                    append("$updated de $total facturas actualizadas con el diccionario mejorado")
+                    if (removedPaymentLines > 0) append(" ($removedPaymentLines líneas de pago/pie eliminadas)")
+                    append(".")
+                }
+            )
+        }
+    }
+
     fun setPaddleOcrEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsStore.setPaddleOcrEnabled(enabled)

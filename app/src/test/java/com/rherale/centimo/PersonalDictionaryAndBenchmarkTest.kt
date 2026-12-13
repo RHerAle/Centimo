@@ -222,4 +222,53 @@ class PersonalDictionaryAndBenchmarkTest {
         val budget4 = flagship16.copy(totalRamGb = 4.0, availRamGb = 1.4)
         assertNull(DeviceAiBenchmark.recommendModel(budget4, cpuScore = 250).recommendedModelId)
     }
+
+    @Test
+    fun `regression cleanup filters garbled payment footers and fixes all screenshot categories`() {
+        val messyReceipt = Receipt(
+            merchantName = "Consum",
+            total = 48.03,
+            items = listOf(
+                ReceiptItem(rawName = "TSJETA BANZARTÁ", normalizedName = "Tsjeta banzartá", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 12.13),
+                ReceiptItem(rawName = "TARAETA BANCARZA", normalizedName = "Taraeta bancarza", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 9.20),
+                ReceiptItem(rawName = "NOQUIS PESTO ROJO", normalizedName = "Noquis pesto rojo", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 5.50),
+                ReceiptItem(rawName = "BACÓN LONCHAS 150 G", normalizedName = "Bacón lonchas 150 g", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 4.70),
+                ReceiptItem(rawName = "OREJA PRECCCINADA", normalizedName = "Oreja precccinada", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 4.60),
+                ReceiptItem(rawName = "RALLADOR 4 CARAS", normalizedName = "Rallador 4 caras", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 4.49),
+                ReceiptItem(rawName = "AC.OL.VG.EX.1L", normalizedName = "Ac.ol.vg.ex.1l", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 4.35),
+                ReceiptItem(rawName = "AC.OL.VG.EX. 1L", normalizedName = "Ac.ol.vg.ex. 1l", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 4.35),
+                ReceiptItem(rawName = "PTZEABARBACOAONS", normalizedName = "Ptzeabarbacoaons", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.99),
+                ReceiptItem(rawName = "ABRILLANTADOR LAVAV.", normalizedName = "Abrillantador lavav.", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.95),
+                ReceiptItem(rawName = "SALTE CAMPESTRE CON", normalizedName = "Salte campestre con", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.90),
+                ReceiptItem(rawName = "CH.HYDRA PANTENE", normalizedName = "Ch.hydra pantene", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.89),
+                ReceiptItem(rawName = "MELON SAPO PARTIDO", normalizedName = "Melon sapo partido", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.86),
+                ReceiptItem(rawName = "ROLLO COCINA JUMBO", normalizedName = "Rollo cocina jumbo", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.85),
+                ReceiptItem(rawName = "ARROZ A BANDA 280GR", normalizedName = "Arroz a banda 280gr", category = ExpenseCategory.DESPENSA_PASTA, totalPrice = 3.75)
+            )
+        )
+
+        val cleaned = SpanishDeterministicParser.cleanupAndRecategorizeReceipt(messyReceipt, emptyList())
+        // Las 2 líneas falsas de "Tarjeta bancaria" deben haber desaparecido
+        assertEquals(13, cleaned.items.size)
+        assertTrue(cleaned.items.none { "banz" in it.normalizedName.lowercase() || "bancar" in it.normalizedName.lowercase() })
+
+        val byRaw = cleaned.items.associateBy { it.rawName }
+        assertEquals("Ñoquis pesto rojo", byRaw["NOQUIS PESTO ROJO"]!!.normalizedName)
+        assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["NOQUIS PESTO ROJO"]!!.category)
+        assertEquals(ExpenseCategory.CARNICERIA_PESCADERIA, byRaw["BACÓN LONCHAS 150 G"]!!.category)
+        assertEquals("Oreja precocinada", byRaw["OREJA PRECCCINADA"]!!.normalizedName)
+        assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["OREJA PRECCCINADA"]!!.category)
+        assertEquals(ExpenseCategory.BAZAR_ROPA_OTROS, byRaw["RALLADOR 4 CARAS"]!!.category)
+        // Ambas variantes de AOVE se unifican bajo el mismo nombre limpio
+        assertEquals("Aceite de oliva virgen extra 1L", byRaw["AC.OL.VG.EX.1L"]!!.normalizedName)
+        assertEquals("Aceite de oliva virgen extra 1L", byRaw["AC.OL.VG.EX. 1L"]!!.normalizedName)
+        assertEquals("Pizza barbacoa", byRaw["PTZEABARBACOAONS"]!!.normalizedName)
+        assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["PTZEABARBACOAONS"]!!.category)
+        assertEquals(ExpenseCategory.LIMPIEZA_HOGAR, byRaw["ABRILLANTADOR LAVAV."]!!.category)
+        assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["SALTE CAMPESTRE CON"]!!.category)
+        assertEquals(ExpenseCategory.HIGIENE_PERSONAL, byRaw["CH.HYDRA PANTENE"]!!.category)
+        assertEquals(ExpenseCategory.FRUTAS_VERDURAS, byRaw["MELON SAPO PARTIDO"]!!.category)
+        assertEquals(ExpenseCategory.LIMPIEZA_HOGAR, byRaw["ROLLO COCINA JUMBO"]!!.category)
+        assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["ARROZ A BANDA 280GR"]!!.category)
+    }
 }

@@ -120,6 +120,7 @@ fun SettingsAiDriveScreen(
     onImportLocalModel: (AiModelSpec) -> Unit,
     onSetAnalysisMode: (AnalysisMode) -> Unit,
     onSetAccelerator: (AcceleratorPreference) -> Unit,
+    onCleanAndRecategorizeAll: () -> Unit = {},
     onReanalyzeAllWithAi: () -> Unit,
     onSetNutritionLookupEnabled: (Boolean) -> Unit = {},
     onEnrichAllNutrition: () -> Unit = {},
@@ -518,17 +519,25 @@ fun SettingsAiDriveScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Re-procesamiento masivo con IA", style = MaterialTheme.typography.titleMedium)
+                        Text("Re-procesamiento y limpieza masiva", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Tienes ${receipts.size} facturas guardadas ($heuristicCount con parser básico). Al descargar un modelo de Hugging Face puedes re-analizarlas todas en un toque.",
+                            "Tienes ${receipts.size} facturas guardadas ($heuristicCount con parser básico). Limpia errores de OCR/categorías en segundos o re-analízalas con IA.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = onReanalyzeAllWithAi,
+                            onClick = onCleanAndRecategorizeAll,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Limpiar y re-clasificar todas (rápido)")
+                        }
+                        OutlinedButton(
+                            onClick = onReanalyzeAllWithAi,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text("Re-analizar todas las facturas con IA")
                         }

@@ -116,7 +116,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         val convConfig = ConversationConfig(
             systemInstruction = Contents.of(systemPrompt),
             samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
-            maxOutputToken = 1024,
+            maxOutputToken = 1536,
             thinkingConfig = ThinkingConfig(enableThinking = false),
             enableResponseFormat = false
         )
@@ -183,7 +183,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                     modelPath = modelFile.absolutePath,
                     backend = backend,
                     visionBackend = visionBackend,
-                    maxNumTokens = 2048,
+                    maxNumTokens = 3072,
                     cacheDir = context.cacheDir.path
                 )
                 val newEngine = Engine(config)

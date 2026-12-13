@@ -935,7 +935,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
+        batchJob?.cancel()
+        batchSkipLlmFlag.set(false)
+        batchJob = viewModelScope.launch {
             val total = list.size
             var updated = 0
             var review = 0
@@ -957,6 +959,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val t0 = System.currentTimeMillis()
                     val imgFile = File(r.imagePath)
                     if (imgFile.exists() || r.rawOcrText.isNotBlank()) {
+                        val useCachedOcr = r.rawOcrText.takeIf {
+                            it.isNotBlank() && (!imgFile.exists() || !r.analysisEngine.startsWith("paddleocr"))
+                        }
                         val analyzed = coordinator.analyzeImageFile(
                             imageFile = if (imgFile.exists()) imgFile else File(getApplication<Application>().cacheDir, "cloud_only_placeholder.jpg"),
                             imageSha256 = r.imageSha256,
@@ -965,8 +970,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value,
                             forceMode = if (!imgFile.exists()) AnalysisMode.OCR_PLUS_LLM_TEXT else null,
-                            cachedOcrText = r.rawOcrText,
-                            bypassFastPath = true
+                            cachedOcrText = useCachedOcr,
+                            bypassFastPath = !batchSkipLlmFlag.get(),
+                            allowVisionEscalation = false,
+                            skipLlm = batchSkipLlmFlag.get(),
+                            enablePaddleOcrFallback = s.paddleOcrEnabled
                         )
                         val sec = (System.currentTimeMillis() - t0) / 1000.0
                         lastEngineStatus = String.format(
@@ -981,6 +989,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             syncUid = r.resolvedSyncUid,
                             drivePhotoFileId = r.drivePhotoFileId,
                             drivePhotoLink = r.drivePhotoLink,
+                            isSharedHousehold = r.isSharedHousehold,
                             createdAt = r.createdAt
                         )
                         repository.updateReceipt(merged)
@@ -989,10 +998,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         failed++
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Throwable) {
                     failed++
                 }
             }
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
             _batchProgress.value = BatchProgress(
                 isRunning = false,
                 title = "Re-análisis completado",
@@ -1002,7 +1014,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 reviewNeededCount = review,
                 failedCount = failed,
                 engineStatusLabel = lastEngineStatus,
-                completedMessage = "$updated facturas actualizadas con ${spec.displayName} ($review para revisar)."
+                completedMessage = "$updated facturas actualizadas ($review para revisar)."
             )
         }
     }

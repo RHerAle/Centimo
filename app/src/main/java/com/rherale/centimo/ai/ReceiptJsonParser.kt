@@ -141,18 +141,141 @@ object ReceiptJsonParser {
         )
     }
 
-    private fun extractJsonObject(raw: String): String {
+    fun extractJsonObject(raw: String): String {
+        val candidate = normalizeBasicJsonSyntax(raw)
+        if (runCatching { JSONObject(candidate) }.isSuccess) return candidate
+
+        // Intento 1: reparar JSON truncado cerrando corchetes/llaves abiertas tras el último objeto completo
+        val repaired = repairTruncatedJson(candidate)
+        if (runCatching { JSONObject(repaired) }.isSuccess) return repaired
+
+        // Intento 2: recorte clásico primer '{' .. último '}' + reparación
+        val firstBrace = candidate.indexOf('{')
+        val lastBrace = candidate.lastIndexOf('}')
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            val sliced = repairTruncatedJson(candidate.substring(firstBrace, lastBrace + 1))
+            if (runCatching { JSONObject(sliced) }.isSuccess) return sliced
+            return sliced
+        }
+        return repaired
+    }
+
+    private fun normalizeBasicJsonSyntax(raw: String): String {
         var text = raw.trim()
-        if (text.startsWith("```")) {
-            text = text.removePrefix("```json").removePrefix("```JSON").removePrefix("```")
-                .removeSuffix("```").trim()
+        // Quitar bloques ```json ... ``` aunque tengan texto antes o después
+        Regex("""```(?:json|JSON)?\s*([\s\S]*?)```""").find(text)?.let { m ->
+            text = m.groupValues[1].trim()
         }
         val firstBrace = text.indexOf('{')
-        val lastBrace = text.lastIndexOf('}')
-        if (firstBrace >= 0 && lastBrace > firstBrace) {
-            text = text.substring(firstBrace, lastBrace + 1)
+        if (firstBrace > 0) {
+            text = text.substring(firstBrace)
         }
-        return text
+        // Eliminar posibles comentarios // fuera de cadenas
+        text = stripLineCommentsOutsideStrings(text)
+        // Corregir decimales españoles sin comillas (: 3,95 -> : 3.95)
+        text = text.replace(Regex("""(:\s*-?\d+),(\d{1,3})(?=\s*[,}\]\n\r])"""), "$1.$2")
+        // Insertar comas olvidadas entre objetos consecutivos en arrays (} { -> }, {)
+        text = text.replace(Regex("""\}\s*\{"""), "}, {")
+        // Eliminar comas sobrantes antes de ] o }
+        text = text.replace(Regex(""",\s*([}\]])"""), "$1")
+        return text.trim()
+    }
+
+    private fun stripLineCommentsOutsideStrings(input: String): String {
+        val sb = StringBuilder(input.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            if (inString) {
+                sb.append(c)
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                i++
+            } else {
+                if (c == '"') {
+                    inString = true
+                    sb.append(c)
+                    i++
+                } else if (c == '/' && i + 1 < input.length && input[i + 1] == '/') {
+                    while (i < input.length && input[i] != '\n') i++
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Recupera respuestas JSON truncadas a mitad del array "items" (causa típica de
+     * `Unterminated array at character N` cuando un modelo local agota tokens o corta antes de `]}`).
+     */
+    private fun repairTruncatedJson(input: String): String {
+        val text = input.trim()
+        if (!text.startsWith("{")) return text
+
+        val stack = ArrayList<Char>()
+        var inString = false
+        var escaped = false
+        var lastSafeCut = -1
+        var stackAtLastSafeCut: List<Char> = emptyList()
+
+        for (i in text.indices) {
+            val c = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> stack.add(c)
+                '}' -> {
+                    if (stack.isNotEmpty() && stack.last() == '{') {
+                        stack.removeAt(stack.lastIndex)
+                        lastSafeCut = i + 1
+                        stackAtLastSafeCut = stack.toList()
+                        if (stack.isEmpty()) {
+                            return text.substring(0, i + 1)
+                        }
+                    }
+                }
+                ']' -> {
+                    if (stack.isNotEmpty() && stack.last() == '[') {
+                        stack.removeAt(stack.lastIndex)
+                        lastSafeCut = i + 1
+                        stackAtLastSafeCut = stack.toList()
+                    }
+                }
+            }
+        }
+
+        // Si quedó abierto/truncado, cortamos en el último '}' o ']' válido y cerramos lo pendiente
+        val base = if (lastSafeCut > 0) {
+            text.substring(0, lastSafeCut).trimEnd().trimEnd(',')
+        } else {
+            text.trimEnd().trimEnd(',')
+        }
+        val remaining = if (lastSafeCut > 0) stackAtLastSafeCut else stack
+        val suffix = buildString {
+            for (k in remaining.lastIndex downTo 0) {
+                append(if (remaining[k] == '[') ']' else '}')
+            }
+        }
+        return (base + suffix).replace(Regex(""",\s*([}\]])"""), "$1")
     }
 
     private fun readNumber(obj: JSONObject, key: String): Double? {

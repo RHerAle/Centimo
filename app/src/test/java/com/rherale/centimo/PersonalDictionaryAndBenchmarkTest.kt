@@ -271,4 +271,31 @@ class PersonalDictionaryAndBenchmarkTest {
         assertEquals(ExpenseCategory.LIMPIEZA_HOGAR, byRaw["ROLLO COCINA JUMBO"]!!.category)
         assertEquals(ExpenseCategory.PLATOS_PREPARADOS, byRaw["ARROZ A BANDA 280GR"]!!.category)
     }
+
+    @Test
+    fun `json parser repairs truncated arrays missing commas and spanish decimals from Gemma`() {
+        // Caso real de Gemma 4 cortado a mitad del tercer elemento + coma española + falta coma entre objetos
+        val brokenGemmaOutput = """
+            Aquí tienes el JSON del ticket:
+            ```json
+            {
+              "merchantName": "Mercadona",
+              "city": "Valencia",
+              "dateIso": "2026-12-09",
+              "total": 6,90,
+              "items": [
+                {"rawName": "1 FUET ESPETEC", "normalizedName": "Fuet espetec extra", "category": "CARNICERIA_PESCADERIA", "quantity": 1, "unit": "ud", "totalPrice": 2,50}
+                {"rawName": "1 PLUMA", "normalizedName": "Pluma ibérica de cerdo", "category": "CARNICERIA_PESCADERIA", "quantity": 1, "unit": "ud", "totalPrice": 4.40},
+                {"rawName": "1 LECHE ENTERA", "normalizedName": "Leche ent
+        """.trimIndent()
+
+        val parsed = ReceiptJsonParser.parse(brokenGemmaOutput, "", "", "", "gemma-4-e4b-texto")
+        assertEquals("Mercadona", parsed.merchantName)
+        assertEquals(6.90, parsed.total, 0.001)
+        assertEquals(2, parsed.items.size)
+        assertEquals("Fuet espetec extra", parsed.items[0].normalizedName)
+        assertEquals(2.50, parsed.items[0].totalPrice, 0.001)
+        assertEquals("Pluma ibérica de cerdo", parsed.items[1].normalizedName)
+        assertEquals(4.40, parsed.items[1].totalPrice, 0.001)
+    }
 }

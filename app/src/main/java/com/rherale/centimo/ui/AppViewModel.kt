@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.rherale.centimo.ai.LiteRtLmReceiptEngine
 import com.rherale.centimo.ai.MlKitOcrEngine
 import com.rherale.centimo.ai.ModelDownloadManager
+import com.rherale.centimo.ai.NutritionInsightPrompts
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.data.DriveSyncMode
@@ -19,22 +20,33 @@ import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
 import com.rherale.centimo.data.ZipBatchImporter
 import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiDietCoachingReport
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.BatchProgress
 import com.rherale.centimo.domain.CategoryRule
+import com.rherale.centimo.domain.DietWindow
+import com.rherale.centimo.domain.DietWindowReport
 import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.NutritionKeys
+import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.domain.StapleImprovementItem
 import com.rherale.centimo.domain.SyncProgress
 import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.drive.DriveAuthOutcome
 import com.rherale.centimo.drive.GoogleDriveAuthManager
 import com.rherale.centimo.drive.GoogleDriveSyncManager
 import com.rherale.centimo.export.LocalShareExporter
+import com.rherale.centimo.nutrition.DietAnalyzer
+import com.rherale.centimo.nutrition.NutritionCoordinator
+import com.rherale.centimo.nutrition.OpenFoodFactsClient
+import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.update.AppUpdateManager
 import com.rherale.centimo.update.ReleaseInfo
 import com.rherale.centimo.update.UpdateCheckResult
@@ -68,11 +80,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val driveSync = GoogleDriveSyncManager(repository, settingsStore, shareExporter)
     private val bridgeSync = AppsScriptDriveSyncManager(repository, settingsStore, shareExporter)
     private val updateManager = AppUpdateManager(application)
+    private val offClient = OpenFoodFactsClient()
+    private val nutritionCoordinator = NutritionCoordinator(repository, offClient)
 
     val installedSha1: String = GoogleDriveAuthManager.getSigningCertSha1(application)
 
     val receipts: StateFlow<List<Receipt>> = repository.receipts
     val categoryRules: StateFlow<List<CategoryRule>> = repository.categoryRules
+    val nutritionByKey: StateFlow<Map<String, ProductNutrition>> = repository.nutritionByKey
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -82,6 +97,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _downloadedModelIds = MutableStateFlow<Set<String>>(emptySet())
     val downloadedModelIds: StateFlow<Set<String>> = _downloadedModelIds.asStateFlow()
+
+    private val _nutritionSyncProgress = MutableStateFlow(NutritionSyncProgress())
+    val nutritionSyncProgress: StateFlow<NutritionSyncProgress> = _nutritionSyncProgress.asStateFlow()
+
+    private val _selectedDietWindow = MutableStateFlow(DietWindow.DAYS_30)
+    val selectedDietWindow: StateFlow<DietWindow> = _selectedDietWindow.asStateFlow()
+
+    private val _aiCoachingReport = MutableStateFlow<AiDietCoachingReport?>(null)
+    val aiCoachingReport: StateFlow<AiDietCoachingReport?> = _aiCoachingReport.asStateFlow()
+
+    private val _isGeneratingDietCoach = MutableStateFlow(false)
+    val isGeneratingDietCoach: StateFlow<Boolean> = _isGeneratingDietCoach.asStateFlow()
+
+    private val _activeNutritionSheet = MutableStateFlow<NutritionSheetState?>(null)
+    val activeNutritionSheet: StateFlow<NutritionSheetState?> = _activeNutritionSheet.asStateFlow()
 
     private val _batchProgress = MutableStateFlow(BatchProgress())
     val batchProgress: StateFlow<BatchProgress> = _batchProgress.asStateFlow()
@@ -163,6 +193,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val newId = repository.insertReceipt(receipt)
                 _statusMessage.value = "Factura guardada: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
                 _navigateToReceiptEvents.tryEmit(newId)
+                if (s.nutritionLookupEnabled) {
+                    viewModelScope.launch {
+                        receipt.items.filter { it.category.isFoodCategory && it.totalPrice > 0.0 }.forEach { item ->
+                            runCatching { nutritionCoordinator.enrichItem(receipt.merchantName, item, allowNetwork = true) }
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 _statusMessage.value = "Error analizando imagen: ${t.message}"
             } finally {
@@ -498,7 +535,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAndShareExcel() {
         viewModelScope.launch {
             try {
-                val file = shareExporter.generateExcelFile(receipts.value)
+                val file = shareExporter.generateExcelFile(receipts.value, repository.nutritionByKey.value)
                 val intent = shareExporter.buildShareFileIntent(
                     file = file,
                     mimeType = LocalShareExporter.MIME_XLSX,
@@ -514,7 +551,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun exportExcelToUri(destinationUri: Uri) {
         viewModelScope.launch {
             try {
-                shareExporter.writeExcelToUri(receipts.value, destinationUri)
+                shareExporter.writeExcelToUri(receipts.value, destinationUri, repository.nutritionByKey.value)
                 _statusMessage.value = "Excel guardado correctamente."
             } catch (t: Throwable) {
                 _statusMessage.value = "Error guardando Excel: ${t.message}"
@@ -525,7 +562,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAndShareBackupZip() {
         viewModelScope.launch {
             try {
-                val zipFile = shareExporter.generateBackupZip(receipts.value)
+                val zipFile = shareExporter.generateBackupZip(receipts.value, repository.nutritionByKey.value)
                 val intent = shareExporter.buildShareFileIntent(
                     file = zipFile,
                     mimeType = LocalShareExporter.MIME_ZIP,
@@ -534,6 +571,247 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _shareIntentEvents.tryEmit(intent)
             } catch (t: Throwable) {
                 _statusMessage.value = "Error creando copia .zip: ${t.message}"
+            }
+        }
+    }
+
+    fun setNutritionLookupEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setNutritionLookupEnabled(enabled) }
+    }
+
+    fun setExcludeSharedReceiptsInDiet(exclude: Boolean) {
+        viewModelScope.launch { settingsStore.setExcludeSharedReceiptsInDiet(exclude) }
+    }
+
+    fun setDietWindow(window: DietWindow) {
+        _selectedDietWindow.value = window
+    }
+
+    fun clearNutritionCache() {
+        viewModelScope.launch {
+            repository.clearNutritionCache()
+            _aiCoachingReport.value = null
+            _nutritionSyncProgress.value = NutritionSyncProgress()
+            _statusMessage.value = "Caché nutricional eliminada."
+        }
+    }
+
+    fun enrichAllPendingNutrition() {
+        if (_nutritionSyncProgress.value.isRunning) return
+        viewModelScope.launch {
+            val allowNet = settings.value.nutritionLookupEnabled
+            nutritionCoordinator.enrichAllPending(receipts.value, allowNetwork = allowNet).collect { p ->
+                _nutritionSyncProgress.value = p
+            }
+        }
+    }
+
+    fun openItemNutrition(merchantName: String, item: ReceiptItem) {
+        openNutritionSheet(
+            merchantName = merchantName,
+            productTitle = item.normalizedName,
+            rawName = item.rawName,
+            category = item.category
+        )
+    }
+
+    fun openStapleNutrition(staple: StapleImprovementItem) {
+        openNutritionSheet(
+            merchantName = staple.merchantName,
+            productTitle = staple.normalizedName,
+            rawName = staple.normalizedName,
+            category = ExpenseCategory.DESPENSA_PASTA,
+            preloaded = staple.nutrition
+        )
+    }
+
+    private fun openNutritionSheet(
+        merchantName: String,
+        productTitle: String,
+        rawName: String,
+        category: ExpenseCategory,
+        preloaded: ProductNutrition? = null,
+        forceRefresh: Boolean = false
+    ) {
+        val key = NutritionKeys.matchKey(merchantName, productTitle)
+        val tempItem = ReceiptItem(
+            rawName = rawName,
+            normalizedName = productTitle,
+            category = category,
+            totalPrice = 1.0
+        )
+        val initial = if (forceRefresh) null else (preloaded ?: nutritionCoordinator.resolveInstantOffline(merchantName, tempItem))
+        val allowNet = settings.value.nutritionLookupEnabled
+
+        _activeNutritionSheet.value = NutritionSheetState(
+            merchantName = merchantName,
+            productTitle = productTitle,
+            category = category,
+            matchKey = key,
+            nutrition = initial,
+            isLoading = (initial == null && allowNet),
+            error = if (initial == null && !allowNet) {
+                "Open Food Facts está desactivado en IA y Drive. Actívalo o escanea el código de barras."
+            } else null
+        )
+
+        viewModelScope.launch {
+            var resolved = initial
+            if (resolved == null && allowNet) {
+                resolved = runCatching {
+                    nutritionCoordinator.enrichItem(merchantName, tempItem, allowNetwork = true, forceRefresh = forceRefresh)
+                }.getOrNull()
+                _activeNutritionSheet.value = _activeNutritionSheet.value?.copy(
+                    nutrition = resolved,
+                    isLoading = false,
+                    error = if (resolved == null) "Sin coincidencia automática en Open Food Facts. Escanea el código EAN." else null
+                )
+            }
+            if (resolved != null && resolved.healthScore < 65 && resolved.alternatives.isEmpty() && allowNet && !resolved.leafCategoryTag.isNullOrBlank()) {
+                _activeNutritionSheet.value = _activeNutritionSheet.value?.copy(isLoadingAlternatives = true)
+                val updated = runCatching {
+                    nutritionCoordinator.loadAlternativesInto(resolved, merchantName)
+                }.getOrDefault(resolved)
+                _activeNutritionSheet.value = _activeNutritionSheet.value?.copy(
+                    nutrition = updated,
+                    isLoadingAlternatives = false
+                )
+            }
+        }
+    }
+
+    fun retryActiveNutritionLookup() {
+        val cur = _activeNutritionSheet.value ?: return
+        openNutritionSheet(
+            merchantName = cur.merchantName,
+            productTitle = cur.productTitle,
+            rawName = cur.productTitle,
+            category = cur.category,
+            preloaded = null,
+            forceRefresh = true
+        )
+    }
+
+    fun loadAlternativesForActiveSheet() {
+        val cur = _activeNutritionSheet.value ?: return
+        val nut = cur.nutrition ?: return
+        if (cur.isLoadingAlternatives) return
+        viewModelScope.launch {
+            _activeNutritionSheet.value = cur.copy(isLoadingAlternatives = true)
+            val updated = runCatching {
+                nutritionCoordinator.loadAlternativesInto(nut, cur.merchantName.takeIf { it.isNotBlank() })
+            }.getOrDefault(nut)
+            _activeNutritionSheet.value = _activeNutritionSheet.value?.copy(
+                nutrition = updated,
+                isLoadingAlternatives = false
+            )
+            if (updated.alternatives.isEmpty()) {
+                _statusMessage.value = "No se encontraron alternativas con mejor Nutri-Score en esa categoría."
+            }
+        }
+    }
+
+    fun dismissNutritionSheet() {
+        _activeNutritionSheet.value = null
+    }
+
+    fun onBarcodeScanned(barcode: String, bindTarget: NutritionSheetState?) {
+        viewModelScope.launch {
+            if (bindTarget != null && !bindTarget.matchKey.startsWith("BARCODE|")) {
+                _activeNutritionSheet.value = bindTarget.copy(isLoading = true, error = null)
+                val res = nutritionCoordinator.bindBarcodeToProduct(
+                    merchantName = bindTarget.merchantName,
+                    normalizedName = bindTarget.productTitle,
+                    category = bindTarget.category,
+                    barcode = barcode
+                )
+                res.onSuccess { nut ->
+                    _activeNutritionSheet.value = bindTarget.copy(
+                        nutrition = nut,
+                        isLoading = false,
+                        error = null
+                    )
+                    _statusMessage.value = "Código $barcode vinculado (${nut.healthScore}/100)."
+                }.onFailure { err ->
+                    _activeNutritionSheet.value = bindTarget.copy(
+                        isLoading = false,
+                        error = err.message
+                    )
+                }
+            } else {
+                _activeNutritionSheet.value = NutritionSheetState(
+                    merchantName = "",
+                    productTitle = "Código $barcode",
+                    category = ExpenseCategory.DESPENSA_PASTA,
+                    matchKey = NutritionKeys.barcodeKey(barcode),
+                    isLoading = true
+                )
+                val res = nutritionCoordinator.scanStandaloneBarcode(barcode)
+                res.onSuccess { nut ->
+                    _activeNutritionSheet.value = NutritionSheetState(
+                        merchantName = nut.matchedBrand,
+                        productTitle = nut.matchedProductName,
+                        category = ExpenseCategory.DESPENSA_PASTA,
+                        matchKey = nut.matchKey,
+                        nutrition = nut,
+                        isLoading = false
+                    )
+                }.onFailure { err ->
+                    _activeNutritionSheet.value = NutritionSheetState(
+                        merchantName = "",
+                        productTitle = "Código $barcode",
+                        category = ExpenseCategory.DESPENSA_PASTA,
+                        matchKey = NutritionKeys.barcodeKey(barcode),
+                        isLoading = false,
+                        error = err.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadCachedDietInsight(report: DietWindowReport) {
+        viewModelScope.launch {
+            val key = "${report.window.key}|${settings.value.excludeSharedReceiptsInDiet}"
+            _aiCoachingReport.value = repository.getCachedDietInsight(key, report.basketHash)
+        }
+    }
+
+    fun generateAiDietCoaching(report: DietWindowReport) {
+        if (_isGeneratingDietCoach.value) return
+        val s = settings.value
+        val spec = AiModelCatalog.byId(s.activeModelId)
+        val modelFile = modelManager.downloadedFileFor(spec.id)
+        if (modelFile == null) {
+            _statusMessage.value = "Descarga primero ${spec.displayName} en IA y Drive para el análisis IA local."
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingDietCoach.value = true
+            try {
+                val topMerchants = receipts.value.map { it.merchantName }.groupingBy { it }.eachCount()
+                    .entries.sortedByDescending { it.value }.take(4).map { it.key }
+                val prompt = NutritionInsightPrompts.buildBasketPrompt(report, topMerchants)
+                val raw = aiEngine.generateStructuredText(
+                    modelFile = modelFile,
+                    spec = spec,
+                    accelerator = s.accelerator,
+                    systemPrompt = NutritionInsightPrompts.SYSTEM_PROMPT,
+                    userPrompt = prompt,
+                    jsonSchema = NutritionInsightPrompts.AI_DIET_JSON_SCHEMA
+                )
+                val parsed = NutritionInsightPrompts.parseCoachingJson(raw, "${spec.displayName} (local)")
+                if (parsed != null) {
+                    val periodKey = "${report.window.key}|${s.excludeSharedReceiptsInDiet}"
+                    repository.saveDietInsight(periodKey, report.basketHash, parsed)
+                    _aiCoachingReport.value = parsed
+                } else {
+                    _statusMessage.value = "El modelo local no devolvió un informe legible; prueba de nuevo."
+                }
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error generando informe nutricional: ${t.message}"
+            } finally {
+                _isGeneratingDietCoach.value = false
             }
         }
     }

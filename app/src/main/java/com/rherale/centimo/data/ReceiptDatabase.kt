@@ -4,11 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.rherale.centimo.domain.AiDietCoachingReport
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import kotlinx.serialization.json.Json
 
 class ReceiptDatabase(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -44,6 +47,7 @@ class ReceiptDatabase(context: Context) :
                 discrepancy_amount REAL NOT NULL,
                 drive_photo_file_id TEXT,
                 drive_photo_link TEXT,
+                is_shared_household INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -79,9 +83,41 @@ class ReceiptDatabase(context: Context) :
         db.execSQL("CREATE INDEX idx_receipts_sha256 ON receipts(image_sha256)")
         db.execSQL("CREATE INDEX idx_receipts_date ON receipts(date_iso DESC, time_str DESC)")
         db.execSQL("CREATE INDEX idx_items_receipt_id ON receipt_items(receipt_id)")
+        createNutritionTables(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE receipts ADD COLUMN is_shared_household INTEGER NOT NULL DEFAULT 0")
+            }
+            createNutritionTables(db)
+        }
+    }
+
+    private fun createNutritionTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS product_nutrition_cache (
+                match_key TEXT PRIMARY KEY,
+                barcode TEXT,
+                payload_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_nutrition_barcode ON product_nutrition_cache(barcode)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS diet_insights_cache (
+                period_key TEXT PRIMARY KEY,
+                basket_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
 
     fun existsBySha256(sha256: String): Boolean {
         if (sha256.isBlank()) return false
@@ -206,6 +242,7 @@ class ReceiptDatabase(context: Context) :
                         discrepancyAmount = c.getDouble(c.getColumnIndexOrThrow("discrepancy_amount")),
                         drivePhotoFileId = c.getStringOrNull("drive_photo_file_id"),
                         drivePhotoLink = c.getStringOrNull("drive_photo_link"),
+                        isSharedHousehold = c.getInt(c.getColumnIndexOrThrow("is_shared_household")) == 1,
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                         items = itemsByReceipt[id] ?: emptyList()
                     )
@@ -262,6 +299,69 @@ class ReceiptDatabase(context: Context) :
         )
     }
 
+    fun getAllNutritionCache(): Map<String, ProductNutrition> {
+        val out = linkedMapOf<String, ProductNutrition>()
+        readableDatabase.rawQuery("SELECT payload_json FROM product_nutrition_cache", null).use { c ->
+            while (c.moveToNext()) {
+                val raw = c.getString(0)
+                runCatching { json.decodeFromString<ProductNutrition>(raw) }
+                    .getOrNull()
+                    ?.let { out[it.matchKey] = it }
+            }
+        }
+        return out
+    }
+
+    fun upsertNutrition(nutrition: ProductNutrition) {
+        val payload = json.encodeToString(ProductNutrition.serializer(), nutrition)
+        val values = ContentValues().apply {
+            put("match_key", nutrition.matchKey)
+            if (nutrition.barcode != null) put("barcode", nutrition.barcode) else putNull("barcode")
+            put("payload_json", payload)
+            put("updated_at", nutrition.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict(
+            "product_nutrition_cache",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun clearNutritionCache() {
+        writableDatabase.delete("product_nutrition_cache", null, null)
+        writableDatabase.delete("diet_insights_cache", null, null)
+    }
+
+    fun getDietInsight(periodKey: String, expectedBasketHash: String): AiDietCoachingReport? {
+        readableDatabase.rawQuery(
+            "SELECT basket_hash, payload_json FROM diet_insights_cache WHERE period_key = ? LIMIT 1",
+            arrayOf(periodKey)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val savedHash = c.getString(0)
+            if (savedHash != expectedBasketHash) return null
+            val raw = c.getString(1)
+            return runCatching { json.decodeFromString<AiDietCoachingReport>(raw) }.getOrNull()
+        }
+    }
+
+    fun upsertDietInsight(periodKey: String, basketHash: String, report: AiDietCoachingReport) {
+        val payload = json.encodeToString(AiDietCoachingReport.serializer(), report)
+        val values = ContentValues().apply {
+            put("period_key", periodKey)
+            put("basket_hash", basketHash)
+            put("payload_json", payload)
+            put("created_at", report.generatedAt)
+        }
+        writableDatabase.insertWithOnConflict(
+            "diet_insights_cache",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
     private fun Receipt.toContentValues(): ContentValues = ContentValues().apply {
         put("image_path", imagePath)
         put("image_sha256", imageSha256)
@@ -284,6 +384,7 @@ class ReceiptDatabase(context: Context) :
         put("discrepancy_amount", discrepancyAmount)
         if (drivePhotoFileId != null) put("drive_photo_file_id", drivePhotoFileId) else putNull("drive_photo_file_id")
         if (drivePhotoLink != null) put("drive_photo_link", drivePhotoLink) else putNull("drive_photo_link")
+        put("is_shared_household", if (isSharedHousehold) 1 else 0)
         put("created_at", createdAt)
     }
 
@@ -313,6 +414,11 @@ class ReceiptDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "centimo.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
     }
 }

@@ -21,6 +21,7 @@
   1. Descargar de forma opcional los pesos de modelos de IA abiertos desde **Hugging Face** (`huggingface.co`) si eliges activar un modelo local avanzado.
   2. Comprobar actualizaciones públicas de la aplicación en **GitHub Releases** (`api.github.com/repos/RHerAle/Centimo`).
   3. Sincronizar copias de tus facturas y tu Excel si decides conectar tu **Google Drive** o tu **Puente personal (Google Apps Script)**.
+  4. **Consultas nutricionales en Open Food Facts (activado por defecto y desactivable):** Para productos envasados, la app consulta `search.openfoodfacts.org` / `world.openfoodfacts.org` enviando **únicamente** el nombre genérico del producto, la cadena comercial o el código de barras EAN que decidas escanear. **Nunca** se envían fotos de tickets, importes, ubicaciones ni identidad del usuario. Los alimentos frescos se evalúan 100 % sin conexión.
 - **Instalar paquetes (`REQUEST_INSTALL_PACKAGES`, solo edición GitHub):** Se utiliza únicamente cuando confirmas la instalación de una actualización oficial descargada por HTTPS desde los Releases de `RHerAle/Centimo`.
 
 ## 3. Uso de los servicios de Google y Google Drive (`drive.file`)
@@ -44,11 +45,13 @@ Si tienes dudas sobre privacidad o deseas informar de un problema de seguridad, 
 
 ---
 
-## English Summary (for Google OAuth & Play Review)
+- **Cero asesoramiento médico:** Los índices nutricionales (0–100 tipo Yuka, Nutri-Score, NOVA y posibles carencias dietéticas) son **meramente informativos y orientativos** en base a los tickets analizados y datos abiertos de Open Food Facts. No sustituyen el criterio de un médico ni de un dietista-nutricionista.
+- **English Summary (for Google OAuth & Play Review)**
 
 - **App Name:** Céntimo (`com.rherale.centimo`)
 - **Homepage:** [https://rherale.github.io/Centimo/](https://rherale.github.io/Centimo/)
 - **Privacy Policy:** [https://rherale.github.io/Centimo/privacy.html](https://rherale.github.io/Centimo/privacy.html)
-- **On-device only:** Receipt OCR and local AI categorization run strictly on the user's Android device with no developer backend servers, analytics, or ads.
+- **On-device only:** Receipt OCR and local AI categorization/diet coaching run strictly on the user's Android device with no developer backend servers, analytics, or ads.
+- **Open Food Facts (optional):** When enabled, Céntimo queries Open Food Facts using only generic food names or scanned EAN barcodes (never receipt photos, totals, or user identity) to compute nutrition and additive insights. Information is educational only, not medical advice.
 - **Google Drive access (`drive.file` non-sensitive scope):** Used solely at the user's explicit request to back up scanned receipt photos (`Centimo/Fotos_Facturas/`) and export the user's expense workbook (`Centimo_Gastos.xlsx`) to the user's own Google Drive.
 - **Limited Use:** Céntimo's use of information received from Google APIs adheres strictly to the Google API Services User Data Policy, including the Limited Use requirements. Users can disconnect inside the app or revoke access anytime via Google Account Permissions.

@@ -1,7 +1,9 @@
 package com.rherale.centimo.data
 
+import com.rherale.centimo.domain.AiDietCoachingReport
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,9 +22,13 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
     private val _categoryRules = MutableStateFlow<List<CategoryRule>>(emptyList())
     val categoryRules: StateFlow<List<CategoryRule>> = _categoryRules.asStateFlow()
 
+    private val _nutritionByKey = MutableStateFlow<Map<String, ProductNutrition>>(emptyMap())
+    val nutritionByKey: StateFlow<Map<String, ProductNutrition>> = _nutritionByKey.asStateFlow()
+
     suspend fun loadAll() = withContext(Dispatchers.IO) {
         _receipts.value = db.getAllReceipts()
         _categoryRules.value = db.getAllCategoryRules()
+        _nutritionByKey.value = db.getAllNutritionCache()
     }
 
     suspend fun hasSha256(sha256: String): Boolean = withContext(Dispatchers.IO) {
@@ -52,6 +58,26 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
         db.clearAllDrivePhotoInfo()
         _receipts.value = db.getAllReceipts()
     }
+
+    suspend fun upsertNutrition(nutrition: ProductNutrition) = withContext(Dispatchers.IO) {
+        db.upsertNutrition(nutrition)
+        _nutritionByKey.value = _nutritionByKey.value + (nutrition.matchKey to nutrition)
+    }
+
+    suspend fun clearNutritionCache() = withContext(Dispatchers.IO) {
+        db.clearNutritionCache()
+        _nutritionByKey.value = emptyMap()
+    }
+
+    suspend fun getCachedDietInsight(periodKey: String, basketHash: String): AiDietCoachingReport? =
+        withContext(Dispatchers.IO) {
+            db.getDietInsight(periodKey, basketHash)
+        }
+
+    suspend fun saveDietInsight(periodKey: String, basketHash: String, report: AiDietCoachingReport) =
+        withContext(Dispatchers.IO) {
+            db.upsertDietInsight(periodKey, basketHash, report)
+        }
 
     suspend fun deleteReceipt(receipt: Receipt) = withContext(Dispatchers.IO) {
         db.deleteReceipt(receipt.id)

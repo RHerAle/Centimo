@@ -32,7 +32,9 @@ data class AppSettings(
     val driveBridgeUrl: String = "",
     val driveBridgeToken: String = "",
     val driveSyncMode: DriveSyncMode = DriveSyncMode.OAUTH,
-    val driveAccountEmail: String = ""
+    val driveAccountEmail: String = "",
+    val nutritionLookupEnabled: Boolean = true,
+    val excludeSharedReceiptsInDiet: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -50,6 +52,8 @@ class SettingsStore(private val context: Context) {
         val DRIVE_BRIDGE_TOKEN = stringPreferencesKey("drive_bridge_token")
         val DRIVE_SYNC_MODE = stringPreferencesKey("drive_sync_mode")
         val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
+        val NUTRITION_LOOKUP_ENABLED = booleanPreferencesKey("nutrition_lookup_enabled")
+        val EXCLUDE_SHARED_DIET = booleanPreferencesKey("exclude_shared_diet")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -68,7 +72,9 @@ class SettingsStore(private val context: Context) {
             driveBridgeToken = prefs[Keys.DRIVE_BRIDGE_TOKEN] ?: "",
             driveSyncMode = DriveSyncMode.entries.firstOrNull { it.name == prefs[Keys.DRIVE_SYNC_MODE] }
                 ?: DriveSyncMode.OAUTH,
-            driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL] ?: ""
+            driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL] ?: "",
+            nutritionLookupEnabled = prefs[Keys.NUTRITION_LOOKUP_ENABLED] ?: true,
+            excludeSharedReceiptsInDiet = prefs[Keys.EXCLUDE_SHARED_DIET] ?: true
         )
     }
 
@@ -90,6 +96,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDriveAccountEmail(email: String) {
         context.dataStore.edit { it[Keys.DRIVE_ACCOUNT_EMAIL] = email.trim() }
+    }
+
+    suspend fun setNutritionLookupEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NUTRITION_LOOKUP_ENABLED] = enabled }
+    }
+
+    suspend fun setExcludeSharedReceiptsInDiet(exclude: Boolean) {
+        context.dataStore.edit { it[Keys.EXCLUDE_SHARED_DIET] = exclude }
     }
 
     suspend fun setDriveBridgeConfig(url: String, token: String) {

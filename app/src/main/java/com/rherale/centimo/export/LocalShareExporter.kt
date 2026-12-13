@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,23 +17,33 @@ class LocalShareExporter(private val context: Context) {
 
     private val exportsDir = File(context.filesDir, "exports").apply { mkdirs() }
 
-    suspend fun generateExcelFile(receipts: List<Receipt>): File = withContext(Dispatchers.IO) {
+    suspend fun generateExcelFile(
+        receipts: List<Receipt>,
+        nutritionByKey: Map<String, ProductNutrition> = emptyMap()
+    ): File = withContext(Dispatchers.IO) {
         val outFile = File(exportsDir, "Centimo_Gastos.xlsx")
         FileOutputStream(outFile).use { fos ->
-            ExcelExporter.writeWorkbook(receipts, fos)
+            ExcelExporter.writeWorkbook(receipts, fos, nutritionByKey)
         }
         outFile
     }
 
-    suspend fun writeExcelToUri(receipts: List<Receipt>, destinationUri: Uri) =
+    suspend fun writeExcelToUri(
+        receipts: List<Receipt>,
+        destinationUri: Uri,
+        nutritionByKey: Map<String, ProductNutrition> = emptyMap()
+    ) =
         withContext(Dispatchers.IO) {
             context.contentResolver.openOutputStream(destinationUri)?.use { os ->
-                ExcelExporter.writeWorkbook(receipts, os)
+                ExcelExporter.writeWorkbook(receipts, os, nutritionByKey)
             } ?: throw IllegalStateException("No se pudo escribir el archivo Excel")
         }
 
-    suspend fun generateBackupZip(receipts: List<Receipt>): File = withContext(Dispatchers.IO) {
-        val excelFile = generateExcelFile(receipts)
+    suspend fun generateBackupZip(
+        receipts: List<Receipt>,
+        nutritionByKey: Map<String, ProductNutrition> = emptyMap()
+    ): File = withContext(Dispatchers.IO) {
+        val excelFile = generateExcelFile(receipts, nutritionByKey)
         val zipFile = File(exportsDir, "Centimo_Backup_Drive.zip")
         ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
             zos.putNextEntry(ZipEntry("Centimo_Gastos.xlsx"))

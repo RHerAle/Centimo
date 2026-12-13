@@ -117,7 +117,7 @@ class AppsScriptDriveSyncManager(
                 )
             )
             val updatedReceipts: List<Receipt> = repository.receipts.value
-            val excelFile = exporter.generateExcelFile(updatedReceipts)
+            val excelFile = exporter.generateExcelFile(updatedReceipts, repository.nutritionByKey.value)
             val excelBase64 = Base64.getEncoder().encodeToString(excelFile.readBytes())
 
             val excelPayload = JSONObject().apply {

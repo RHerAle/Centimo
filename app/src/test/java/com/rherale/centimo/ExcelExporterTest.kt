@@ -132,12 +132,14 @@ class ExcelExporterTest {
             assertTrue("xl/worksheets/sheet2.xml" in names)
             assertTrue("xl/worksheets/sheet3.xml" in names)
             assertTrue("xl/worksheets/sheet4.xml" in names)
+            assertTrue("xl/worksheets/sheet5.xml" in names)
 
             val workbookXml = zip.getInputStream(zip.getEntry("xl/workbook.xml")).bufferedReader().readText()
             assertTrue("Resumen" in workbookXml)
             assertTrue("Facturas" in workbookXml)
             assertTrue("Detalle_Productos" in workbookXml)
             assertTrue("Ubicaciones" in workbookXml)
+            assertTrue("Nutricion_Cesta" in workbookXml)
 
             val sheet3 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet3.xml")).bufferedReader().readText()
             assertTrue("&amp;" in sheet3)

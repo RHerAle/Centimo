@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -28,14 +29,22 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.text.style.TextOverflow
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.domain.CategoryRule
+import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.NutritionKeys
+import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.SamplePreviewData
+import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.ui.components.OtaUpdateDialog
+import com.rherale.centimo.ui.components.ProductNutritionSheetContent
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
+import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
@@ -115,7 +124,7 @@ class UiScreenshotAuditTest {
         CentimoTheme(darkTheme = darkTheme) {
             Scaffold(
                 floatingActionButton = {
-                    if (selectedTab != 3) {
+                    if (selectedTab < 3) {
                         ExtendedFloatingActionButton(
                             onClick = {},
                             icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
@@ -131,25 +140,31 @@ class UiScreenshotAuditTest {
                             selected = selectedTab == 0,
                             onClick = {},
                             icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
-                            label = { Text("Resumen") }
+                            label = { Text("Resumen", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                         )
                         NavigationBarItem(
                             selected = selectedTab == 1,
                             onClick = {},
                             icon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null) },
-                            label = { Text("Facturas") }
+                            label = { Text("Facturas", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                         )
                         NavigationBarItem(
                             selected = selectedTab == 2,
                             onClick = {},
                             icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
-                            label = { Text("Categorías") }
+                            label = { Text("Categ.", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                         )
                         NavigationBarItem(
                             selected = selectedTab == 3,
                             onClick = {},
+                            icon = { Icon(Icons.Outlined.Eco, contentDescription = null) },
+                            label = { Text("Nutrición", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 4,
+                            onClick = {},
                             icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                            label = { Text("IA y Drive") }
+                            label = { Text("IA/Drive", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                         )
                     }
                 }
@@ -167,6 +182,11 @@ class UiScreenshotAuditTest {
                     receipts = SamplePreviewData.sampleReceipts,
                     settings = AppSettings(),
                     downloadedModelIds = setOf("gemma-4-e4b"),
+                    nutritionSummary = DietAnalyzer.analyze(
+                        SamplePreviewData.sampleReceipts,
+                        SamplePreviewData.sampleNutritionByKey,
+                        DietWindow.ALL
+                    ),
                     onOpenScanSheet = {},
                     onImportZip = {},
                     onExportExcel = {},
@@ -286,7 +306,7 @@ class UiScreenshotAuditTest {
     @Test
     fun captureSettingsAndOtaDialog() {
         composeRule.setContent {
-            ChromeScaffold(selectedTab = 3, darkTheme = false) { mod ->
+            ChromeScaffold(selectedTab = 4, darkTheme = false) { mod ->
                 SettingsAiDriveScreen(
                     receipts = SamplePreviewData.sampleReceipts,
                     categoryRules = listOf(CategoryRule("PIZZA BARBACOA", ExpenseCategory.PLATOS_PREPARADOS)),
@@ -360,5 +380,92 @@ class UiScreenshotAuditTest {
         }
         composeRule.onNodeWithText("Nueva versión v1.1.0").assertIsDisplayed()
         captureDialogScreen("09_ota_update_dialog.png")
+    }
+
+    @Test
+    fun captureNutritionLightDarkAndSheet() {
+        val report = DietAnalyzer.analyze(
+            receipts = SamplePreviewData.sampleReceipts,
+            nutritionByKey = SamplePreviewData.sampleNutritionByKey,
+            window = DietWindow.ALL
+        )
+        composeRule.setContent {
+            ChromeScaffold(selectedTab = 3, darkTheme = false) { mod ->
+                NutritionScreen(
+                    report = report,
+                    selectedWindow = DietWindow.ALL,
+                    excludeSharedHousehold = true,
+                    nutritionLookupEnabled = true,
+                    syncProgress = NutritionSyncProgress(),
+                    aiCoachingReport = SamplePreviewData.sampleAiCoach,
+                    isGeneratingAiCoach = false,
+                    onSelectWindow = {},
+                    onToggleExcludeShared = {},
+                    onEnrichAllPending = {},
+                    onScanStandaloneBarcode = {},
+                    onGenerateAiCoaching = {},
+                    onOpenStapleNutrition = {},
+                    modifier = mod
+                )
+            }
+        }
+        composeRule.onNodeWithText("Nutrición de tu cesta").assertIsDisplayed()
+        captureScreen("10_nutrition_light.png")
+    }
+
+    @Test
+    fun captureNutritionDark() {
+        val report = DietAnalyzer.analyze(
+            receipts = SamplePreviewData.sampleReceipts,
+            nutritionByKey = SamplePreviewData.sampleNutritionByKey,
+            window = DietWindow.ALL
+        )
+        composeRule.setContent {
+            ChromeScaffold(selectedTab = 3, darkTheme = true) { mod ->
+                NutritionScreen(
+                    report = report,
+                    selectedWindow = DietWindow.ALL,
+                    excludeSharedHousehold = true,
+                    nutritionLookupEnabled = true,
+                    syncProgress = NutritionSyncProgress(),
+                    aiCoachingReport = SamplePreviewData.sampleAiCoach,
+                    isGeneratingAiCoach = false,
+                    onSelectWindow = {},
+                    onToggleExcludeShared = {},
+                    onEnrichAllPending = {},
+                    onScanStandaloneBarcode = {},
+                    onGenerateAiCoaching = {},
+                    onOpenStapleNutrition = {},
+                    modifier = mod
+                )
+            }
+        }
+        composeRule.onNodeWithText("Nutrición de tu cesta").assertIsDisplayed()
+        captureScreen("11_nutrition_dark.png")
+    }
+
+    @Test
+    fun captureNutritionBottomSheetContent() {
+        val key = NutritionKeys.matchKey("Consum", "Pizza barbacoa Consum")
+        val nut = SamplePreviewData.sampleNutritionByKey[key]
+        composeRule.setContent {
+            CentimoTheme(darkTheme = false) {
+                ProductNutritionSheetContent(
+                    state = NutritionSheetState(
+                        merchantName = "Consum",
+                        productTitle = "Pizza barbacoa Consum",
+                        category = ExpenseCategory.PLATOS_PREPARADOS,
+                        matchKey = key,
+                        nutrition = nut
+                    ),
+                    onScanBarcode = {},
+                    onLoadAlternatives = {},
+                    onRetryLookup = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("Pizza barbacoa Consum").assertIsDisplayed()
+        composeRule.onNodeWithText("Alternativas más saludables en España").assertIsDisplayed()
+        captureScreen("12_nutrition_bottom_sheet.png")
     }
 }

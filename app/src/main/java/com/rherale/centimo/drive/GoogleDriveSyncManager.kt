@@ -85,7 +85,7 @@ class GoogleDriveSyncManager(
                 )
             )
             val updatedReceipts: List<Receipt> = repository.receipts.value
-            val excelFile = exporter.generateExcelFile(updatedReceipts)
+            val excelFile = exporter.generateExcelFile(updatedReceipts, repository.nutritionByKey.value)
             val existingExcelId = settings.driveExcelFileId
                 ?.takeIf { fileExistsOnDrive(accessToken, it) }
                 ?: findFileInFolder(accessToken, "Centimo_Gastos.xlsx", appFolderId)

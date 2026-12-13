@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -50,17 +52,25 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.rherale.centimo.BuildConfig
 import com.rherale.centimo.domain.AiModelSpec
+import com.rherale.centimo.domain.DietWindow
+import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.components.BatchProgressDialog
+import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.ui.components.OtaUpdateDialog
+import com.rherale.centimo.ui.components.ProductNutritionBottomSheet
 import com.rherale.centimo.ui.components.ScanSourceBottomSheet
 import com.rherale.centimo.ui.components.SyncProgressDialog
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
+import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
@@ -70,6 +80,7 @@ private object Routes {
     const val DASHBOARD = "dashboard"
     const val RECEIPTS = "receipts"
     const val ANALYTICS = "analytics"
+    const val NUTRITION = "nutrition"
     const val SETTINGS = "settings"
     const val DETAIL = "receipt/{id}"
 }
@@ -82,14 +93,65 @@ fun AppNavHost(viewModel: AppViewModel) {
 
     val receipts by viewModel.receipts.collectAsState()
     val categoryRules by viewModel.categoryRules.collectAsState()
+    val nutritionByKey by viewModel.nutritionByKey.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val downloadedModelIds by viewModel.downloadedModelIds.collectAsState()
     val downloadState by viewModel.downloadState.collectAsState()
     val batchProgress by viewModel.batchProgress.collectAsState()
     val syncProgress by viewModel.syncProgress.collectAsState()
+    val nutritionSyncProgress by viewModel.nutritionSyncProgress.collectAsState()
+    val selectedDietWindow by viewModel.selectedDietWindow.collectAsState()
+    val aiCoachingReport by viewModel.aiCoachingReport.collectAsState()
+    val isGeneratingDietCoach by viewModel.isGeneratingDietCoach.collectAsState()
+    val activeNutritionSheet by viewModel.activeNutritionSheet.collectAsState()
     val updateUiState by viewModel.updateUiState.collectAsState()
     val isAnalyzingSingle by viewModel.isAnalyzingSingle.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+
+    val dashboardNutritionReport = remember(receipts, nutritionByKey, settings.excludeSharedReceiptsInDiet) {
+        DietAnalyzer.analyze(
+            receipts = receipts,
+            nutritionByKey = nutritionByKey,
+            window = DietWindow.DAYS_30,
+            excludeSharedHousehold = settings.excludeSharedReceiptsInDiet
+        )
+    }
+
+    val activeDietReport = remember(receipts, nutritionByKey, selectedDietWindow, settings.excludeSharedReceiptsInDiet) {
+        DietAnalyzer.analyze(
+            receipts = receipts,
+            nutritionByKey = nutritionByKey,
+            window = selectedDietWindow,
+            excludeSharedHousehold = settings.excludeSharedReceiptsInDiet
+        )
+    }
+
+    LaunchedEffect(activeDietReport.basketHash, activeDietReport.window, settings.excludeSharedReceiptsInDiet) {
+        viewModel.loadCachedDietInsight(activeDietReport)
+    }
+
+    fun launchBarcodeScanner(bindTarget: NutritionSheetState?) {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(
+                Barcode.FORMAT_EAN_13,
+                Barcode.FORMAT_EAN_8,
+                Barcode.FORMAT_UPC_A,
+                Barcode.FORMAT_UPC_E
+            )
+            .enableAutoZoom()
+            .build()
+        GmsBarcodeScanning.getClient(context, options)
+            .startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue?.trim()
+                if (!raw.isNullOrBlank()) {
+                    viewModel.onBarcodeScanned(raw, bindTarget)
+                }
+            }
+            .addOnFailureListener { err ->
+                viewModel.showToastMessage("No se pudo abrir el escáner EAN: ${err.message ?: "Google Play Services"}")
+            }
+    }
 
     var showScanSheet by remember { mutableStateOf(false) }
     var pendingModelImportSpec by remember { mutableStateOf<AiModelSpec?>(null) }
@@ -240,6 +302,7 @@ fun AppNavHost(viewModel: AppViewModel) {
         Routes.DASHBOARD,
         Routes.RECEIPTS,
         Routes.ANALYTICS,
+        Routes.NUTRITION,
         Routes.SETTINGS
     )
 
@@ -275,7 +338,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                             }
                         },
                         icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
-                        label = { Text("Resumen") }
+                        label = { Text("Resumen", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.RECEIPTS,
@@ -287,7 +350,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                             }
                         },
                         icon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null) },
-                        label = { Text("Facturas") }
+                        label = { Text("Facturas", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.ANALYTICS,
@@ -299,7 +362,19 @@ fun AppNavHost(viewModel: AppViewModel) {
                             }
                         },
                         icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
-                        label = { Text("Categorías") }
+                        label = { Text("Categ.", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.NUTRITION,
+                        onClick = {
+                            navController.navigate(Routes.NUTRITION) {
+                                popUpTo(Routes.DASHBOARD) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(Icons.Outlined.Eco, contentDescription = null) },
+                        label = { Text("Nutrición", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.SETTINGS,
@@ -311,7 +386,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                             }
                         },
                         icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
-                        label = { Text("IA y Drive") }
+                        label = { Text("IA/Drive", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                 }
             }
@@ -327,6 +402,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                     receipts = receipts,
                     settings = settings,
                     downloadedModelIds = downloadedModelIds,
+                    nutritionSummary = dashboardNutritionReport,
                     onOpenScanSheet = { showScanSheet = true },
                     onImportZip = { zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                     onExportExcel = { viewModel.exportAndShareExcel() },
@@ -337,6 +413,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                     },
                     onOpenAiSettings = { navController.navigate(Routes.SETTINGS) },
                     onOpenCategoryAnalytics = { navController.navigate(Routes.ANALYTICS) },
+                    onOpenNutrition = { navController.navigate(Routes.NUTRITION) },
                     onOpenReceipt = { id -> navController.navigate("receipt/$id") }
                 )
             }
@@ -352,6 +429,24 @@ fun AppNavHost(viewModel: AppViewModel) {
                 AnalyticsScreen(receipts = receipts)
             }
 
+            composable(Routes.NUTRITION) {
+                NutritionScreen(
+                    report = activeDietReport,
+                    selectedWindow = selectedDietWindow,
+                    excludeSharedHousehold = settings.excludeSharedReceiptsInDiet,
+                    nutritionLookupEnabled = settings.nutritionLookupEnabled,
+                    syncProgress = nutritionSyncProgress,
+                    aiCoachingReport = aiCoachingReport,
+                    isGeneratingAiCoach = isGeneratingDietCoach,
+                    onSelectWindow = { viewModel.setDietWindow(it) },
+                    onToggleExcludeShared = { viewModel.setExcludeSharedReceiptsInDiet(it) },
+                    onEnrichAllPending = { viewModel.enrichAllPendingNutrition() },
+                    onScanStandaloneBarcode = { launchBarcodeScanner(null) },
+                    onGenerateAiCoaching = { viewModel.generateAiDietCoaching(activeDietReport) },
+                    onOpenStapleNutrition = { viewModel.openStapleNutrition(it) }
+                )
+            }
+
             composable(Routes.SETTINGS) {
                 SettingsAiDriveScreen(
                     receipts = receipts,
@@ -361,6 +456,8 @@ fun AppNavHost(viewModel: AppViewModel) {
                     downloadState = downloadState,
                     updateUiState = updateUiState,
                     installedSha1 = viewModel.installedSha1,
+                    nutritionCacheCount = nutritionByKey.size,
+                    nutritionSyncProgress = nutritionSyncProgress,
                     onDownloadModel = { viewModel.downloadModel(it) },
                     onCancelDownload = { viewModel.cancelModelDownload() },
                     onDeleteModel = { viewModel.deleteModel(it) },
@@ -372,6 +469,9 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onSetAnalysisMode = { viewModel.setAnalysisMode(it) },
                     onSetAccelerator = { viewModel.setAccelerator(it) },
                     onReanalyzeAllWithAi = { viewModel.reanalyzeAllWithActiveAi() },
+                    onSetNutritionLookupEnabled = { viewModel.setNutritionLookupEnabled(it) },
+                    onEnrichAllNutrition = { viewModel.enrichAllPendingNutrition() },
+                    onClearNutritionCache = { viewModel.clearNutritionCache() },
                     onSaveExcelDocument = { createExcelLauncher.launch("Centimo_Gastos.xlsx") },
                     onShareExcel = { viewModel.exportAndShareExcel() },
                     onShareBackupZip = { viewModel.exportAndShareBackupZip() },
@@ -401,6 +501,10 @@ fun AppNavHost(viewModel: AppViewModel) {
                 val receipt = receipts.firstOrNull { it.id == id }
                 ReceiptDetailScreen(
                     receipt = receipt,
+                    nutritionByKey = nutritionByKey,
+                    onOpenItemNutrition = { merchant, item ->
+                        viewModel.openItemNutrition(merchant, item)
+                    },
                     onBack = { navController.popBackStack() },
                     onUpdateReceipt = { viewModel.updateReceipt(it) },
                     onUpdateItemCategory = { r, idx, cat, rememberRule ->
@@ -411,6 +515,16 @@ fun AppNavHost(viewModel: AppViewModel) {
                 )
             }
         }
+    }
+
+    activeNutritionSheet?.let { sheetState ->
+        ProductNutritionBottomSheet(
+            state = sheetState,
+            onDismiss = { viewModel.dismissNutritionSheet() },
+            onScanBarcode = { launchBarcodeScanner(sheetState) },
+            onLoadAlternatives = { viewModel.loadAlternativesForActiveSheet() },
+            onRetryLookup = { viewModel.retryActiveNutritionLookup() }
+        )
     }
 
     if (showScanSheet) {

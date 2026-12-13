@@ -73,6 +73,30 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         }
     }
 
+    suspend fun generateStructuredText(
+        modelFile: File,
+        spec: AiModelSpec,
+        accelerator: AcceleratorPreference,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonSchema: String
+    ): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val activeEngine = ensureEngine(
+                modelFile = modelFile,
+                spec = spec,
+                accelerator = accelerator,
+                requireVision = false
+            )
+            runConversation(
+                activeEngine = activeEngine,
+                contents = Contents.of(userPrompt),
+                systemPrompt = systemPrompt,
+                jsonSchema = jsonSchema
+            )
+        }
+    }
+
     suspend fun release() = withContext(Dispatchers.IO) {
         mutex.withLock {
             runCatching { engine?.close() }
@@ -82,9 +106,14 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         }
     }
 
-    private fun runConversation(activeEngine: Engine, contents: Contents): String {
+    private fun runConversation(
+        activeEngine: Engine,
+        contents: Contents,
+        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT,
+        jsonSchema: String = ReceiptPrompts.RECEIPT_JSON_SCHEMA
+    ): String {
         val convConfig = ConversationConfig(
-            systemInstruction = Contents.of(ReceiptPrompts.SYSTEM_PROMPT),
+            systemInstruction = Contents.of(systemPrompt),
             samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
             maxOutputToken = 2048,
             thinkingConfig = ThinkingConfig(enableThinking = false),
@@ -95,7 +124,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             activeEngine.createConversation(convConfig).use { conversation ->
                 val response = conversation.sendMessage(
                     contents = contents,
-                    responseFormat = ResponseFormat.json(ReceiptPrompts.RECEIPT_JSON_SCHEMA)
+                    responseFormat = ResponseFormat.json(jsonSchema)
                 )
                 extractMessageText(response)
             }
@@ -103,7 +132,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             // Algunas variantes comunitarias o backends no soportan gramática JSON estricta:
             // reintento con conversación estándar guiada por prompt.
             val fallbackConfig = ConversationConfig(
-                systemInstruction = Contents.of(ReceiptPrompts.SYSTEM_PROMPT),
+                systemInstruction = Contents.of(systemPrompt),
                 samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
                 maxOutputToken = 2048,
                 thinkingConfig = ThinkingConfig(enableThinking = false),

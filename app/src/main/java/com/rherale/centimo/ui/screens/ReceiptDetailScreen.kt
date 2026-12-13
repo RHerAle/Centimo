@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,11 +76,15 @@ import coil3.compose.AsyncImage
 import com.rherale.centimo.ai.SpanishDeterministicParser
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.NutritionKeys
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
+import com.rherale.centimo.nutrition.FreshFoodNutritionCatalog
 import com.rherale.centimo.ui.Formatters
 import com.rherale.centimo.ui.components.CategoryPickerDialog
 import com.rherale.centimo.ui.components.CategoryPill
+import com.rherale.centimo.ui.components.NutritionScoreBadge
 import com.rherale.centimo.ui.theme.OliveGreen
 import com.rherale.centimo.ui.theme.OliveGreenContainer
 import com.rherale.centimo.ui.theme.SaffronContainer
@@ -90,6 +95,8 @@ import kotlin.math.abs
 @Composable
 fun ReceiptDetailScreen(
     receipt: Receipt?,
+    nutritionByKey: Map<String, ProductNutrition> = emptyMap(),
+    onOpenItemNutrition: (String, ReceiptItem) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onUpdateReceipt: (Receipt) -> Unit,
     onUpdateItemCategory: (Receipt, Int, ExpenseCategory, Boolean) -> Unit,
@@ -384,6 +391,37 @@ fun ReceiptDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        if (item.category.isFoodCategory && item.totalPrice > 0.0) {
+                            val key = NutritionKeys.matchKey(receipt.merchantName, item.normalizedName)
+                            val nutrition = nutritionByKey[key] ?: remember(receipt.merchantName, item.rawName, item.normalizedName, item.category) {
+                                FreshFoodNutritionCatalog.match(
+                                    merchantName = receipt.merchantName,
+                                    rawName = item.rawName,
+                                    normalizedName = item.normalizedName,
+                                    category = item.category
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = nutrition?.matchedProductName ?: "Ver perfil tipo Yuka / Open Food Facts",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                NutritionScoreBadge(
+                                    nutrition = nutrition,
+                                    onClick = { onOpenItemNutrition(receipt.merchantName, item) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -567,6 +605,7 @@ private fun EditReceiptHeaderDialog(
     var timeStr by remember { mutableStateOf(receipt.timeStr) }
     var payment by remember { mutableStateOf(receipt.paymentMethod) }
     var totalStr by remember { mutableStateOf(receipt.total.toString()) }
+    var isShared by remember { mutableStateOf(receipt.isSharedHousehold) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -592,6 +631,18 @@ private fun EditReceiptHeaderDialog(
                     OutlinedTextField(value = timeStr, onValueChange = { timeStr = it }, label = { Text("Hora") }, modifier = Modifier.weight(0.7f), singleLine = true)
                 }
                 OutlinedTextField(value = payment, onValueChange = { payment = it }, label = { Text("Método de pago") }, singleLine = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Compra compartida (excluir de dieta personal)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = isShared, onCheckedChange = { isShared = it })
+                }
             }
         },
         confirmButton = {
@@ -606,7 +657,8 @@ private fun EditReceiptHeaderDialog(
                         dateIso = dateIso.trim(),
                         timeStr = timeStr.trim(),
                         paymentMethod = payment.trim(),
-                        total = total
+                        total = total,
+                        isSharedHousehold = isShared
                     )
                 )
             }) { Text("Guardar") }

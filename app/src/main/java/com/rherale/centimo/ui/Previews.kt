@@ -3,14 +3,28 @@ package com.rherale.centimo.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.rherale.centimo.data.AppSettings
+import com.rherale.centimo.domain.AdditiveFinding
+import com.rherale.centimo.domain.AdditiveRiskLevel
+import com.rherale.centimo.domain.AiDietCoachingReport
 import com.rherale.centimo.domain.CategoryRule
+import com.rherale.centimo.domain.DietWindow
+import com.rherale.centimo.domain.DietaryFoodGroup
 import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.HealthierAlternative
+import com.rherale.centimo.domain.MatchConfidence
+import com.rherale.centimo.domain.NutrimentsPer100g
+import com.rherale.centimo.domain.NutritionKeys
+import com.rherale.centimo.domain.NutritionSource
+import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
+import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
@@ -128,6 +142,51 @@ object SamplePreviewData {
             )
         )
     )
+
+    val sampleNutritionByKey: Map<String, ProductNutrition> = mapOf(
+        NutritionKeys.matchKey("Consum", "Pizza barbacoa Consum") to ProductNutrition(
+            matchKey = NutritionKeys.matchKey("Consum", "Pizza barbacoa Consum"),
+            barcode = "8414807525581",
+            matchedProductName = "Pizza barbacoa Consum",
+            matchedBrand = "Consum",
+            nutriScoreGrade = "D",
+            nutriScoreNumeric = 11,
+            novaGroup = 4,
+            healthScore = 24,
+            additives = listOf(
+                AdditiveFinding("E250", "Nitrito sódico", AdditiveRiskLevel.HIGH, "Conservante en cárnicos; precursor de nitrosaminas."),
+                AdditiveFinding("E450", "Difosfatos", AdditiveRiskLevel.MODERATE, "Fosfatos añadidos muy frecuentes en ultraprocesados.")
+            ),
+            nutriments = NutrimentsPer100g(energyKcal = 247.0, proteinsG = 11.2, saturatedFatG = 3.8, sugarsG = 3.4, saltG = 1.65),
+            positives = listOf("Alto nivel proteico (11,2 g / 100 g)"),
+            negatives = listOf("Aditivo de riesgo alto: E250 (Nitrito sódico)", "Producto ultraprocesado (NOVA 4)", "Alto en sal (1,65 g / 100 g)"),
+            leafCategoryTag = "en:pizzas",
+            foodGroup = DietaryFoodGroup.ULTRAPROCESADOS_DULCES,
+            alternatives = listOf(
+                HealthierAlternative(
+                    barcode = "8420878592445",
+                    name = "Pizza de pollo masa fina",
+                    brand = "Palacios",
+                    store = "España",
+                    score = 62,
+                    nutriScoreGrade = "B",
+                    novaGroup = 4,
+                    reasonEs = "+38 pts · Nutri-Score B"
+                )
+            ),
+            source = NutritionSource.OFF_SEARCH,
+            confidence = MatchConfidence.HIGH
+        )
+    )
+
+    val sampleAiCoach = AiDietCoachingReport(
+        headline = "Buena base de fruta, verdura y carne fresca, con margen fácil en legumbres y pescado azul.",
+        strengths = listOf("Más de la mitad de tu cesta evaluada son frescos sin procesar (NOVA 1).", "Buen aporte de vitamina C y proteína magra."),
+        watchouts = listOf("La pizza barbacoa y el salteado preparado elevan sodio y aditivos (E250, fosfatos)."),
+        nutrientFocus = listOf("Omega-3 (EPA/DHA) y vitamina D", "Fibra prebiótica y folatos"),
+        nextShoppingSuggestions = listOf("2 latas de sardinas o salmón fresco", "1 bote de garbanzos o lentejas pardinas", "Espinacas o brócoli fresco"),
+        generatedByEngine = "Gemma 4 E4B (local)"
+    )
 }
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 890)
@@ -180,6 +239,33 @@ fun PreviewDetailLight() {
 fun PreviewAnalyticsLight() {
     CentimoTheme(darkTheme = false) {
         AnalyticsScreen(receipts = SamplePreviewData.sampleReceipts)
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 890)
+@Composable
+fun PreviewNutritionLight() {
+    CentimoTheme(darkTheme = false) {
+        val report = DietAnalyzer.analyze(
+            receipts = SamplePreviewData.sampleReceipts,
+            nutritionByKey = SamplePreviewData.sampleNutritionByKey,
+            window = DietWindow.ALL
+        )
+        NutritionScreen(
+            report = report,
+            selectedWindow = DietWindow.ALL,
+            excludeSharedHousehold = true,
+            nutritionLookupEnabled = true,
+            syncProgress = NutritionSyncProgress(),
+            aiCoachingReport = SamplePreviewData.sampleAiCoach,
+            isGeneratingAiCoach = false,
+            onSelectWindow = {},
+            onToggleExcludeShared = {},
+            onEnrichAllPending = {},
+            onScanStandaloneBarcode = {},
+            onGenerateAiCoaching = {},
+            onOpenStapleNutrition = {}
+        )
     }
 }
 

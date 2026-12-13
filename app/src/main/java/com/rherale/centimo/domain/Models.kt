@@ -33,6 +33,12 @@ enum class ExpenseCategory(
     BAZAR_ROPA_OTROS("Bazar, Ropa y Otros", "🛍️", 0xFF6B5B95, "Bazar y Hogar"),
     DESCUENTOS_PROMOS("Descuentos y Promos", "🏷️", 0xFF5C6B73, "Descuentos");
 
+    val isFoodCategory: Boolean
+        get() = when (this) {
+            HIGIENE_PERSONAL, LIMPIEZA_HOGAR, BAZAR_ROPA_OTROS, DESCUENTOS_PROMOS -> false
+            else -> true
+        }
+
     companion object {
         fun fromKeyOrName(value: String?): ExpenseCategory {
             if (value.isNullOrBlank()) return DESPENSA_PASTA
@@ -99,6 +105,7 @@ data class Receipt(
     val discrepancyAmount: Double = 0.0,
     val drivePhotoFileId: String? = null,
     val drivePhotoLink: String? = null,
+    val isSharedHousehold: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val items: List<ReceiptItem> = emptyList()
 ) {

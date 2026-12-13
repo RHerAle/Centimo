@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -56,7 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.domain.AiModelCatalog
+import com.rherale.centimo.domain.DietWindowReport
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.HealthScoreTier
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.ui.Formatters
 import com.rherale.centimo.ui.components.MerchantAvatar
@@ -66,12 +69,14 @@ fun DashboardScreen(
     receipts: List<Receipt>,
     settings: AppSettings,
     downloadedModelIds: Set<String>,
+    nutritionSummary: DietWindowReport? = null,
     onOpenScanSheet: () -> Unit,
     onImportZip: () -> Unit,
     onExportExcel: () -> Unit,
     onSyncDrive: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onOpenCategoryAnalytics: () -> Unit,
+    onOpenNutrition: () -> Unit = {},
     onOpenReceipt: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -263,6 +268,56 @@ fun DashboardScreen(
                 receipts = filteredReceipts,
                 onViewAll = onOpenCategoryAnalytics
             )
+        }
+
+        // Nutrition Summary Card (30d)
+        if (nutritionSummary != null && nutritionSummary.foodItemsCount > 0) {
+            item {
+                val avg = nutritionSummary.averageScore
+                val tier = avg?.let { HealthScoreTier.fromScore(it) }
+                val accent = tier?.let { Color(it.colorHex) } ?: MaterialTheme.colorScheme.secondary
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenNutrition),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = accent.copy(alpha = 0.14f),
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Eco, contentDescription = null, tint = accent)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Nutrición de tu cesta (30 días)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (avg != null) {
+                                    "Nota media $avg/100 (${tier!!.labelEs}) · ${nutritionSummary.nova1Pct}% frescos NOVA 1"
+                                } else {
+                                    "${nutritionSummary.pendingItemsCount} productos listos para analizar en Open Food Facts"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "Abrir →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
         }
 
         // Top Locations in Valencia

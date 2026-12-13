@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Info
@@ -49,6 +50,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +75,7 @@ import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DownloadState
+import com.rherale.centimo.domain.NutritionSyncProgress
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.ui.Formatters
@@ -88,6 +91,8 @@ fun SettingsAiDriveScreen(
     downloadState: DownloadState,
     updateUiState: UpdateUiState,
     installedSha1: String,
+    nutritionCacheCount: Int = 0,
+    nutritionSyncProgress: NutritionSyncProgress = NutritionSyncProgress(),
     onDownloadModel: (AiModelSpec) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModel: (AiModelSpec) -> Unit,
@@ -96,6 +101,9 @@ fun SettingsAiDriveScreen(
     onSetAnalysisMode: (AnalysisMode) -> Unit,
     onSetAccelerator: (AcceleratorPreference) -> Unit,
     onReanalyzeAllWithAi: () -> Unit,
+    onSetNutritionLookupEnabled: (Boolean) -> Unit = {},
+    onEnrichAllNutrition: () -> Unit = {},
+    onClearNutritionCache: () -> Unit = {},
     onSaveExcelDocument: () -> Unit,
     onShareExcel: () -> Unit,
     onShareBackupZip: () -> Unit,
@@ -415,6 +423,61 @@ fun SettingsAiDriveScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.secondary
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Open Food Facts & Nutrition Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Eco, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Text("Nutrición y Open Food Facts", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Consultar Open Food Facts", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Envía solo el nombre genérico o código EAN para obtener Nutri-Score, NOVA y aditivos. Frescos se resuelven sin conexión.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.nutritionLookupEnabled,
+                            onCheckedChange = onSetNutritionLookupEnabled
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onEnrichAllNutrition,
+                            enabled = !nutritionSyncProgress.isRunning,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Evaluar cesta ($nutritionCacheCount en caché)", maxLines = 1)
+                        }
+                        if (nutritionCacheCount > 0) {
+                            TextButton(onClick = onClearNutritionCache) {
+                                Text("Limpiar caché", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }

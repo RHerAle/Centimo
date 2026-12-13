@@ -4,9 +4,9 @@
 
 ## Capturas de pantalla
 
-| Resumen mensual | Lista de facturas | Detalle y categorías | IA local y OTA GitHub |
-| :---: | :---: | :---: | :---: |
-| ![Resumen](docs/screenshots/dashboard.png) | ![Facturas](docs/screenshots/facturas.png) | ![Detalle](docs/screenshots/detalle.png) | ![IA y OTA](docs/screenshots/ia_ota.png) |
+| Resumen mensual | Lista de facturas | Detalle y categorías | Nutrición y dieta | IA local y OTA GitHub |
+| :---: | :---: | :---: | :---: | :---: |
+| ![Resumen](docs/screenshots/dashboard.png) | ![Facturas](docs/screenshots/facturas.png) | ![Detalle](docs/screenshots/detalle.png) | ![Nutrición](docs/screenshots/nutricion.png) | ![IA y OTA](docs/screenshots/ia_ota.png) |
 
 ## Características principales
 
@@ -16,7 +16,8 @@
   3. **Respaldo determinista + aprendizaje personal**: parser especializado en formatos españoles (Consum, Mercadona, Carrefour/Express, Lidl, Alcampo, Carnes Varea, El Corte Inglés) y reglas aprendidas cuando corriges una categoría.
 - **Ubicación física vs sede fiscal:** distingue la tienda física real donde compraste (p. ej. `Consum 447 - V.Serpis`, `Alcampo Alboraya`, `El Corte Inglés Pintor Sorolla`) ignorando sedes sociales al pie como Silla o Madrid.
 - **Importación múltiple y por `.zip`:** escáner de documentos con cámara, galería múltiple o importación de archivos `.zip` completos omitiendo duplicados por SHA-256.
-- **Exportación Excel `.xlsx` multi-hoja nativa:** libro con 4 hojas (`Resumen` con fórmulas `SUMIF`/`COUNTIF`, `Facturas`, `Detalle_Productos` y `Ubicaciones`).
+- **Exportación Excel `.xlsx` multi-hoja nativa:** libro con 5 hojas (`Resumen` con fórmulas `SUMIF`/`COUNTIF`, `Facturas`, `Detalle_Productos`, `Ubicaciones` y `Nutricion_Cesta`).
+- **Nutrición tipo Yuka y análisis de dieta (Open Food Facts + IA Local):** evalúa alimentos en 0–100 (Nutri-Score, grupo NOVA 1–4 y riesgo de aditivos E-xxx), incluye catálogo offline de frescos españoles, escáner de código de barras EAN, alternativas más saludables en España, mapa de 10 grupos alimentarios con alertas de posibles carencias y guía dietética opcional con tu modelo Gemma/Qwen local.
 - **Google Drive multiusuario o personal:** sincronización con tu cuenta Google mediante OAuth `drive.file` (por defecto, con selector de cuenta y renovación automática si caduca la sesión), **Puente personal (Google Apps Script)** opcional, o exportación instantánea `.xlsx`/`.zip`. Consulta [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
 - **Privacidad verificable:** procesamiento 100 % local en el dispositivo, sin servidores externos ni analíticas. Consulta [PRIVACY.md](PRIVACY.md) o la [web oficial de Céntimo](https://rherale.github.io/Centimo/).
 - **Actualizaciones OTA vía GitHub Releases:** comprueba automáticamente nuevas versiones en `RHerAle/Centimo`, descarga el `.apk` oficial por HTTPS y lanza el instalador de Android desde la app.

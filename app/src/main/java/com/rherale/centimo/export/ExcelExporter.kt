@@ -1,7 +1,11 @@
 package com.rherale.centimo.export
 
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.NutritionKeys
+import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.domain.ReceiptItem
+import com.rherale.centimo.nutrition.FreshFoodNutritionCatalog
 import java.io.OutputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -15,7 +19,8 @@ import kotlin.math.roundToInt
  *  1. Resumen (KPIs + tablas dinámicas con fórmulas SUMIF/COUNTIF por Categoría, Mes y Comercio)
  *  2. Facturas (listado completo con totales y enlaces a Google Drive)
  *  3. Detalle_Productos (cada línea de producto normalizada y categorizada)
- *  4. Ubicaciones (agrupación física por tienda y dirección en Valencia)
+ *  4. Ubicaciones (agrupación física por tienda y dirección)
+ *  5. Nutricion_Cesta (nota saludable 0-100, Nutri-Score, NOVA, aditivos y nutrientes por 100g)
  */
 object ExcelExporter {
 
@@ -49,12 +54,17 @@ object ExcelExporter {
         val autoFilterRef: String? = null
     )
 
-    fun writeWorkbook(receipts: List<Receipt>, out: OutputStream) {
+    fun writeWorkbook(
+        receipts: List<Receipt>,
+        out: OutputStream,
+        nutritionByKey: Map<String, ProductNutrition> = emptyMap()
+    ) {
         val sheets = listOf(
             buildSummarySheet(receipts),
             buildReceiptsSheet(receipts),
             buildItemsSheet(receipts),
-            buildLocationsSheet(receipts)
+            buildLocationsSheet(receipts),
+            buildNutritionSheet(receipts, nutritionByKey)
         )
 
         ZipOutputStream(out).use { zip ->
@@ -448,6 +458,93 @@ object ExcelExporter {
             colWidths = listOf(18, 24, 30, 14, 11, 12, 16, 18, 14),
             freezeTopRow = true,
             autoFilterRef = "A1:I${max(1, grouped.size + 1)}"
+        )
+    }
+
+    private fun buildNutritionSheet(
+        receipts: List<Receipt>,
+        nutritionByKey: Map<String, ProductNutrition>
+    ): SheetSpec {
+        val rows = mutableListOf<List<CellValue>>()
+        rows += listOf(
+            CellValue.Text("Producto", STYLE_HEADER),              // A
+            CellValue.Text("Comercio", STYLE_HEADER),              // B
+            CellValue.Text("Categoría", STYLE_HEADER),             // C
+            CellValue.Text("Grupo Alimentario", STYLE_HEADER),     // D
+            CellValue.Text("Nota Salud (0-100)", STYLE_HEADER),    // E
+            CellValue.Text("Nivel", STYLE_HEADER),                 // F
+            CellValue.Text("Nutri-Score", STYLE_HEADER),           // G
+            CellValue.Text("NOVA", STYLE_HEADER),                  // H
+            CellValue.Text("Nº Aditivos", STYLE_HEADER),           // I
+            CellValue.Text("Kcal / 100g", STYLE_HEADER),           // J
+            CellValue.Text("Azúcares g", STYLE_HEADER),            // K
+            CellValue.Text("Sal g", STYLE_HEADER),                 // L
+            CellValue.Text("Fuente", STYLE_HEADER),                // M
+            CellValue.Text("Código EAN", STYLE_HEADER),            // N
+            CellValue.Text("Nº Compras", STYLE_HEADER)             // O
+        )
+
+        data class NutritionAgg(
+            val merchant: String,
+            val item: ReceiptItem,
+            val nutrition: ProductNutrition,
+            var count: Int
+        )
+
+        val aggregated = linkedMapOf<String, NutritionAgg>()
+        for (receipt in receipts) {
+            for (item in receipt.items) {
+                if (!item.category.isFoodCategory || item.totalPrice <= 0.0) continue
+                val key = NutritionKeys.matchKey(receipt.merchantName, item.normalizedName)
+                val nutrition = nutritionByKey[key] ?: FreshFoodNutritionCatalog.match(
+                    merchantName = receipt.merchantName,
+                    rawName = item.rawName,
+                    normalizedName = item.normalizedName,
+                    category = item.category
+                ) ?: continue
+                val existing = aggregated[key]
+                if (existing == null) {
+                    aggregated[key] = NutritionAgg(receipt.merchantName, item, nutrition, 1)
+                } else {
+                    existing.count++
+                }
+            }
+        }
+
+        val sorted = aggregated.values.sortedWith(
+            compareByDescending<NutritionAgg> { it.count }.thenByDescending { it.nutrition.healthScore }
+        )
+
+        sorted.forEachIndexed { idx, row ->
+            val zebra = idx % 2 == 1
+            val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
+            val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
+            val n = row.nutrition
+            rows += listOf(
+                CellValue.Text(row.item.normalizedName, sTxt),
+                CellValue.Text(row.merchant, sTxt),
+                CellValue.Text(row.item.category.displayName, sTxt),
+                CellValue.Text(n.foodGroup.displayName, sTxt),
+                CellValue.Num(n.healthScore.toDouble(), sQty),
+                CellValue.Text(n.tier.labelEs, sTxt),
+                CellValue.Text(n.nutriScoreGrade ?: "N/D", sTxt),
+                if (n.novaGroup != null) CellValue.Num(n.novaGroup.toDouble(), sQty) else CellValue.Text("N/D", sTxt),
+                CellValue.Num(n.additives.size.toDouble(), sQty),
+                n.nutriments.energyKcal?.let { CellValue.Num(round2(it), sQty) } ?: CellValue.Text("N/D", sTxt),
+                n.nutriments.sugarsG?.let { CellValue.Num(round2(it), sQty) } ?: CellValue.Text("N/D", sTxt),
+                n.nutriments.saltG?.let { CellValue.Num(round2(it), sQty) } ?: CellValue.Text("N/D", sTxt),
+                CellValue.Text(n.source.labelEs, sTxt),
+                CellValue.Text(n.barcode ?: "", sTxt),
+                CellValue.Num(row.count.toDouble(), sQty)
+            )
+        }
+
+        return SheetSpec(
+            name = "Nutricion_Cesta",
+            rows = rows,
+            colWidths = listOf(28, 16, 22, 26, 16, 12, 12, 8, 12, 12, 12, 10, 22, 16, 12),
+            freezeTopRow = true,
+            autoFilterRef = "A1:O${max(1, sorted.size + 1)}"
         )
     }
 

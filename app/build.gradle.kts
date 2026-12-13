@@ -16,8 +16,8 @@ android {
         applicationId = "com.rherale.centimo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.document.scanner)
     implementation(libs.play.services.auth)
+    implementation(libs.play.services.code.scanner)
 
     implementation(libs.coil.compose)
     implementation(libs.okhttp)

@@ -164,7 +164,7 @@ data class CategoryRule(
 enum class AnalysisMode(val displayName: String, val description: String) {
     HYBRID_SMART(
         "Híbrido Inteligente (Recomendado)",
-        "OCR espacial + IA de texto; escala automáticamente a Visión si el total no cuadra"
+        "Vía rápida OCR si cuadra al céntimo; escala automáticamente a IA Texto y Visión si hay dudas o descuadre"
     ),
     OCR_PLUS_LLM_TEXT(
         "OCR + IA Texto (Más rápido)",
@@ -273,6 +273,7 @@ data class BatchProgress(
     val reviewNeededCount: Int = 0,
     val failedCount: Int = 0,
     val currentLabel: String = "",
+    val engineStatusLabel: String = "",
     val completedMessage: String? = null
 )
 

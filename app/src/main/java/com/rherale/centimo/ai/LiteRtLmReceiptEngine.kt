@@ -29,6 +29,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private val mutex = Mutex()
     private var engine: Engine? = null
     private var loadedKey: LoadedKey? = null
+    private var strictJsonSupported: Boolean = true
     var activeBackendLabel: String = "Sin cargar"
         private set
 
@@ -120,28 +121,32 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             enableResponseFormat = true
         )
 
-        return try {
-            activeEngine.createConversation(convConfig).use { conversation ->
-                val response = conversation.sendMessage(
-                    contents = contents,
-                    responseFormat = ResponseFormat.json(jsonSchema)
-                )
-                extractMessageText(response)
+        if (strictJsonSupported) {
+            try {
+                return activeEngine.createConversation(convConfig).use { conversation ->
+                    val response = conversation.sendMessage(
+                        contents = contents,
+                        responseFormat = ResponseFormat.json(jsonSchema)
+                    )
+                    extractMessageText(response)
+                }
+            } catch (_: Throwable) {
+                // Recordamos que este modelo/backend no soporta gramática JSON estricta
+                // para no malgastar un intento fallido en los siguientes tickets.
+                strictJsonSupported = false
             }
-        } catch (_: Throwable) {
-            // Algunas variantes comunitarias o backends no soportan gramática JSON estricta:
-            // reintento con conversación estándar guiada por prompt.
-            val fallbackConfig = ConversationConfig(
-                systemInstruction = Contents.of(systemPrompt),
-                samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
-                maxOutputToken = 2048,
-                thinkingConfig = ThinkingConfig(enableThinking = false),
-                enableResponseFormat = false
-            )
-            activeEngine.createConversation(fallbackConfig).use { conversation ->
-                val response = conversation.sendMessage(contents = contents)
-                extractMessageText(response)
-            }
+        }
+
+        val fallbackConfig = ConversationConfig(
+            systemInstruction = Contents.of(systemPrompt),
+            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
+            maxOutputToken = 2048,
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+            enableResponseFormat = false
+        )
+        return activeEngine.createConversation(fallbackConfig).use { conversation ->
+            val response = conversation.sendMessage(contents = contents)
+            extractMessageText(response)
         }
     }
 
@@ -159,15 +164,26 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         requireVision: Boolean
     ): Engine {
         val needVision = requireVision && spec.supportsVision
-        val desired = LoadedKey(modelFile.absolutePath, accelerator, needVision)
         val existing = engine
-        if (existing != null && loadedKey == desired && existing.isInitialized()) {
+        val currentKey = loadedKey
+        if (existing != null && existing.isInitialized() && currentKey != null &&
+            canReuseLoadedEngine(
+                loadedPath = currentKey.modelPath,
+                loadedAccelerator = currentKey.accelerator,
+                loadedWithVision = currentKey.withVision,
+                desiredPath = modelFile.absolutePath,
+                desiredAccelerator = accelerator,
+                needVision = needVision
+            )
+        ) {
             return existing
         }
 
+        val desired = LoadedKey(modelFile.absolutePath, accelerator, needVision)
         runCatching { existing?.close() }
         engine = null
         loadedKey = null
+        strictJsonSupported = true
 
         val attempts: List<Pair<Backend, String>> = when (accelerator) {
             AcceleratorPreference.GPU -> listOf(
@@ -208,5 +224,23 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             "No se pudo inicializar LiteRT-LM (${spec.displayName}): ${lastError?.message}",
             lastError
         )
+    }
+
+    companion object {
+        /**
+         * Permite reutilizar un motor ya cargado con Visión para prompts de solo texto
+         * sin descargar ni recargar los pesos (~3,6 GB) entre tickets.
+         */
+        fun canReuseLoadedEngine(
+            loadedPath: String,
+            loadedAccelerator: AcceleratorPreference,
+            loadedWithVision: Boolean,
+            desiredPath: String,
+            desiredAccelerator: AcceleratorPreference,
+            needVision: Boolean
+        ): Boolean =
+            loadedPath == desiredPath &&
+                loadedAccelerator == desiredAccelerator &&
+                (!needVision || loadedWithVision)
     }
 }

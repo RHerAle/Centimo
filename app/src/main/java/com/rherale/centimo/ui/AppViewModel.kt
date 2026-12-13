@@ -263,6 +263,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var review = 0
             var failed = 0
             val s = settings.value
+            var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
 
             uris.forEachIndexed { idx, uri ->
                 _batchProgress.value = BatchProgress(
@@ -274,9 +275,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     skippedDuplicates = skipped,
                     reviewNeededCount = review,
                     failedCount = failed,
-                    currentLabel = "Imagen ${idx + 1}"
+                    currentLabel = "Imagen ${idx + 1}",
+                    engineStatusLabel = lastEngineStatus
                 )
                 try {
+                    val t0 = System.currentTimeMillis()
                     val (file, sha256) = coordinator.copyUriToManagedFile(uri)
                     if (repository.hasSha256(sha256)) {
                         file.delete()
@@ -289,6 +292,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             analysisMode = s.analysisMode,
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value
+                        )
+                        val sec = (System.currentTimeMillis() - t0) / 1000.0
+                        lastEngineStatus = String.format(
+                            Locale.forLanguageTag("es-ES"),
+                            "Motor: %s (%.1f s/ticket)",
+                            coordinator.lastRunEngineLabel,
+                            sec
                         )
                         val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                         if (logicalDup != null) {
@@ -314,6 +324,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 skippedDuplicates = skipped,
                 reviewNeededCount = review,
                 failedCount = failed,
+                engineStatusLabel = lastEngineStatus,
                 completedMessage = "$imported facturas añadidas, $skipped duplicadas, $review por revisar."
             )
         }
@@ -636,6 +647,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var updated = 0
             var review = 0
             var failed = 0
+            var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
             list.forEachIndexed { idx, r ->
                 _batchProgress.value = BatchProgress(
                     isRunning = true,
@@ -645,22 +657,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     importedCount = updated,
                     reviewNeededCount = review,
                     failedCount = failed,
-                    currentLabel = "${r.merchantName} · ${r.dateIso}"
+                    currentLabel = "${r.merchantName} · ${r.dateIso}",
+                    engineStatusLabel = lastEngineStatus
                 )
                 try {
+                    val t0 = System.currentTimeMillis()
                     val imgFile = File(r.imagePath)
-                    if (imgFile.exists()) {
+                    if (imgFile.exists() || r.rawOcrText.isNotBlank()) {
                         val analyzed = coordinator.analyzeImageFile(
-                            imageFile = imgFile,
+                            imageFile = if (imgFile.exists()) imgFile else File(getApplication<Application>().cacheDir, "cloud_only_placeholder.jpg"),
                             imageSha256 = r.imageSha256,
                             activeModelId = s.activeModelId,
                             analysisMode = s.analysisMode,
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value,
-                            cachedOcrText = r.rawOcrText
+                            forceMode = if (!imgFile.exists()) AnalysisMode.OCR_PLUS_LLM_TEXT else null,
+                            cachedOcrText = r.rawOcrText,
+                            bypassFastPath = true
+                        )
+                        val sec = (System.currentTimeMillis() - t0) / 1000.0
+                        lastEngineStatus = String.format(
+                            Locale.forLanguageTag("es-ES"),
+                            "Motor: %s (%.1f s/ticket)",
+                            coordinator.lastRunEngineLabel,
+                            sec
                         )
                         val merged = analyzed.copy(
                             id = r.id,
+                            imagePath = r.imagePath,
+                            syncUid = r.resolvedSyncUid,
                             drivePhotoFileId = r.drivePhotoFileId,
                             drivePhotoLink = r.drivePhotoLink,
                             createdAt = r.createdAt
@@ -683,6 +708,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 importedCount = updated,
                 reviewNeededCount = review,
                 failedCount = failed,
+                engineStatusLabel = lastEngineStatus,
                 completedMessage = "$updated facturas actualizadas con ${spec.displayName} ($review para revisar)."
             )
         }

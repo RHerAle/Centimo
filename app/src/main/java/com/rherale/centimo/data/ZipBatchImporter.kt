@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.io.File
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 class ZipBatchImporter(
@@ -171,6 +172,7 @@ class ZipBatchImporter(
         var imported = 0
         var reviewNeeded = 0
         var failed = 0
+        var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
 
         filteredStaged.forEachIndexed { idx, item ->
             emit(
@@ -183,11 +185,13 @@ class ZipBatchImporter(
                     skippedDuplicates = skippedDuplicates,
                     reviewNeededCount = reviewNeeded,
                     failedCount = failed,
-                    currentLabel = item.displayName
+                    currentLabel = item.displayName,
+                    engineStatusLabel = lastEngineStatus
                 )
             )
 
             try {
+                val t0 = System.currentTimeMillis()
                 val rules = repository.categoryRules.value
                 val receipt = coordinator.analyzeImageFile(
                     imageFile = item.file,
@@ -196,6 +200,13 @@ class ZipBatchImporter(
                     analysisMode = analysisMode,
                     accelerator = accelerator,
                     categoryRules = rules
+                )
+                val sec = (System.currentTimeMillis() - t0) / 1000.0
+                lastEngineStatus = String.format(
+                    Locale.forLanguageTag("es-ES"),
+                    "Motor: %s (%.1f s/ticket)",
+                    coordinator.lastRunEngineLabel,
+                    sec
                 )
                 val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                 if (logicalDup != null) {
@@ -221,6 +232,7 @@ class ZipBatchImporter(
                 skippedDuplicates = skippedDuplicates,
                 reviewNeededCount = reviewNeeded,
                 failedCount = failed,
+                engineStatusLabel = lastEngineStatus,
                 completedMessage = buildString {
                     append("$imported facturas importadas")
                     if (skippedDuplicates > 0) append(", $skippedDuplicates duplicadas omitidas")

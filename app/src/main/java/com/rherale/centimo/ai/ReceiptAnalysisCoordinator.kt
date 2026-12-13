@@ -24,6 +24,12 @@ class ReceiptAnalysisCoordinator(
 
     private val receiptsDir = File(context.filesDir, "receipts").apply { mkdirs() }
 
+    @Volatile
+    var lastRunEngineLabel: String = "OCR rápido"
+        private set
+
+    fun currentBackendLabel(): String = aiEngine.activeBackendLabel
+
     suspend fun copyUriToManagedFile(uri: Uri): Pair<File, String> = withContext(Dispatchers.IO) {
         val outFile = File(receiptsDir, "ticket_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -54,12 +60,25 @@ class ReceiptAnalysisCoordinator(
         accelerator: AcceleratorPreference,
         categoryRules: List<CategoryRule>,
         forceMode: AnalysisMode? = null,
-        cachedOcrText: String? = null
+        cachedOcrText: String? = null,
+        bypassFastPath: Boolean = false
     ): Receipt {
         val ocrText = cachedOcrText?.takeIf { it.isNotBlank() }
             ?: ocrEngine.recognizeFile(imageFile)
 
+        val deterministic = SpanishDeterministicParser.parse(
+            rawOcrText = ocrText,
+            imagePath = imageFile.absolutePath,
+            imageSha256 = imageSha256,
+            categoryRules = categoryRules
+        )
+
         val effectiveMode = forceMode ?: analysisMode
+        if (shouldUseDeterministicFastPath(deterministic, effectiveMode, forceMode, bypassFastPath)) {
+            lastRunEngineLabel = "OCR rápido verificado"
+            return deterministic.copy(analysisEngine = "ocr-verificado")
+        }
+
         val spec: AiModelSpec = AiModelCatalog.byId(activeModelId)
         val modelFile = modelManager.downloadedFileFor(spec.id)
 
@@ -75,18 +94,20 @@ class ReceiptAnalysisCoordinator(
                     accelerator = accelerator,
                     categoryRules = categoryRules
                 )
-                if (aiReceipt != null) return aiReceipt
+                lastRunEngineLabel = aiEngine.activeBackendLabel
+                if (aiReceipt != null) {
+                    if (aiReceipt.needsReview && !deterministic.needsReview && !bypassFastPath && forceMode == null) {
+                        return deterministic.copy(analysisEngine = "ocr-verificado")
+                    }
+                    return aiReceipt
+                }
             } catch (_: Throwable) {
                 // Respaldo determinista si falla el modelo local
             }
         }
 
-        return SpanishDeterministicParser.parse(
-            rawOcrText = ocrText,
-            imagePath = imageFile.absolutePath,
-            imageSha256 = imageSha256,
-            categoryRules = categoryRules
-        )
+        lastRunEngineLabel = "OCR heurístico"
+        return deterministic
     }
 
     private suspend fun runOnDeviceModel(
@@ -152,6 +173,33 @@ class ReceiptAnalysisCoordinator(
     }
 
     companion object {
+        /**
+         * En modo Híbrido Inteligente (por defecto), si el parser español sobre el OCR espacial
+         * ya cuadra aritméticamente el ticket al céntimo, reconoce el comercio/fecha y clasifica
+         * prácticamente todos los artículos, evita la inferencia LLM (~15-60 s/ticket).
+         */
+        fun shouldUseDeterministicFastPath(
+            deterministic: Receipt,
+            effectiveMode: AnalysisMode,
+            forceMode: AnalysisMode?,
+            bypassFastPath: Boolean = false
+        ): Boolean {
+            if (bypassFastPath || forceMode != null || effectiveMode != AnalysisMode.HYBRID_SMART) {
+                return false
+            }
+            if (deterministic.needsReview || deterministic.items.isEmpty() || deterministic.total <= 0.0) {
+                return false
+            }
+            if (deterministic.dateIso.isBlank() || deterministic.merchantName.equals("Comercio", ignoreCase = true)) {
+                return false
+            }
+            val positiveItems = deterministic.items.filter { it.totalPrice > 0.0 }
+            if (positiveItems.isEmpty()) return false
+            val genericCount = positiveItems.count { it.subcategory == "General" }
+            val genericRatio = genericCount.toDouble() / positiveItems.size
+            return genericCount <= 1 && genericRatio < 0.25
+        }
+
         fun computeSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

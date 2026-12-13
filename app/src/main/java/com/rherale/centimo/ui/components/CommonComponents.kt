@@ -381,6 +381,19 @@ fun BatchProgressDialog(
                 progress.completedMessage?.let { msg ->
                     Text(msg, style = MaterialTheme.typography.bodyLarge)
                 }
+                if (progress.engineStatusLabel.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    ) {
+                        Text(
+                            text = progress.engineStatusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
                 if (progress.importedCount > 0 || progress.skippedDuplicates > 0) {
                     Text(
                         "Procesadas: ${progress.importedCount} · Duplicadas: ${progress.skippedDuplicates} · Revisar: ${progress.reviewNeededCount}",

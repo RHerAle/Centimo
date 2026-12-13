@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Política de Privacidad — Céntimo</title>
+  <meta name="description" content="Política de privacidad oficial de Céntimo (com.rherale.centimo): procesamiento 100 % local y uso mínimo de Google Drive (drive.file).">
+  <style>
+    :root {
+      --bg: #FAF8F5;
+      --surface: #FFFFFF;
+      --primary: #D95D39;
+      --primary-dark: #B84726;
+      --secondary: #2D6A4F;
+      --text: #1F1B18;
+      --muted: #5F5852;
+      --border: #E8E1D9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+    }
+    .container {
+      max-width: 840px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 1.15rem;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand span { color: var(--primary); }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+      margin-left: 16px;
+    }
+    nav a:hover { color: var(--primary); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+    }
+    h1 { margin-top: 0; font-size: 1.9rem; line-height: 1.2; }
+    h2 { margin-top: 28px; font-size: 1.22rem; color: var(--primary-dark); }
+    .meta {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-bottom: 20px;
+    }
+    .highlight {
+      background: #E8F3ED;
+      border-left: 4px solid var(--secondary);
+      padding: 12px 16px;
+      border-radius: 8px;
+      margin: 16px 0;
+    }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    a { color: var(--primary-dark); }
+    code {
+      background: #F4EFEA;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.9em;
+    }
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="index.html"><span>Céntimo</span> · Privacidad</a>
+      <nav>
+        <a href="index.html">Inicio</a>
+        <a href="https://github.com/RHerAle/Centimo/releases">Descargas</a>
+        <a href="https://github.com/RHerAle/Centimo">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="card">
+      <h1>Política de Privacidad de Céntimo</h1>
+      <p class="meta">
+        Paquete Android: <code>com.rherale.centimo</code> · Última actualización: diciembre de 2026 ·
+        Desarrollador: <a href="https://github.com/RHerAle">RHerAle</a>
+      </p>
+
+      <div class="highlight">
+        <strong>Resumen:</strong> Céntimo procesa tus tickets y fotos <strong>100 % en local dentro de tu móvil</strong>.
+        No disponemos de servidores propios, no mostramos publicidad ni vendemos ni analizamos tus hábitos de compra.
+      </div>
+
+      <h2>1. Datos recopilados y almacenamiento local</h2>
+      <ul>
+        <li><strong>Tickets, importes y fotografías:</strong> Cuando escaneas o importas un ticket o archivo <code>.zip</code>, tanto la imagen como el texto OCR y los artículos categorizados se guardan exclusivamente en la base de datos privada de tu dispositivo (<code>centimo.db</code>).</li>
+        <li><strong>Sin telemetría ni cuentas obligatorias:</strong> La aplicación funciona por completo sin necesidad de registrarse y sin enviar datos de analítica a servidores del desarrollador.</li>
+      </ul>
+
+      <h2>2. Uso de permisos y conexiones externas</h2>
+      <ul>
+        <li><strong>Cámara y selector de archivos:</strong> Solo se usan bajo tu acción explícita para capturar o importar tickets y libros Excel.</li>
+        <li><strong>Modelos de IA de Hugging Face (opcional):</strong> Si descargas un modelo local (Gemma 4 o Qwen 3.5), el dispositivo descarga el archivo <code>.litertlm</code> directamente desde <code>huggingface.co</code> y lo ejecuta sin conexión.</li>
+        <li><strong>Comprobación de versiones en GitHub:</strong> La versión distribuida en GitHub consulta el endpoint público de lanzamientos de <code>github.com/RHerAle/Centimo</code> para avisarte si existe una nueva versión disponible.</li>
+      </ul>
+
+      <h2>3. Integración con Google Drive y Política de Datos de Usuario de Google</h2>
+      <p>La conexión con Google Drive es completamente opcional. Si decides activarla:</p>
+      <ul>
+        <li><strong>Ámbito limitado (<code>https://www.googleapis.com/auth/drive.file</code>):</strong> Céntimo solo solicita acceso a los archivos y carpetas creados por la propia aplicación (carpeta <code>Centimo/</code>, fotos en <code>Centimo/Fotos_Facturas/</code> y el archivo <code>Centimo_Gastos.xlsx</code>). La aplicación nunca puede leer, listar ni modificar el resto de tus documentos de Google Drive.</li>
+        <li><strong>Cumplimiento de Uso Limitado (Limited Use):</strong> El uso y transferencia de información recibida a través de las APIs de Google se ajusta estrictamente a la <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, incluidos sus requisitos de Uso Limitado. Céntimo no transfiere esos datos a terceros ni los utiliza para publicidad ni entrenamiento de modelos externos.</li>
+        <li><strong>Puente personal opcional (Google Apps Script):</strong> Si eliges conectar un script propio alojado en tu cuenta de Google (<code>script.google.com</code>), las subidas se realizan exclusivamente hacia tu propio Drive mediante tu clave secreta personal.</li>
+      </ul>
+
+      <h2>4. Revocación y eliminación de tus datos</h2>
+      <ul>
+        <li>Puedes eliminar cualquier factura o desinstalar la aplicación para borrar por completo los datos guardados en el dispositivo.</li>
+        <li>Dentro de <strong>Céntimo → IA y Drive</strong> puedes pulsar <strong>Desconectar</strong> para desvincular la sesión de Drive de la app.</li>
+        <li>Puedes revocar el acceso otorgado a Céntimo en cualquier momento desde <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> y borrar la carpeta <code>Centimo/</code> desde tu Google Drive.</li>
+      </ul>
+
+      <h2>5. Contacto</h2>
+      <p>
+        Para consultas relacionadas con la privacidad o soporte técnico, puedes abrir un ticket en
+        <a href="https://github.com/RHerAle/Centimo/issues">github.com/RHerAle/Centimo/issues</a>.
+      </p>
+
+      <hr style="border: 0; border-top: 1px solid var(--border); margin: 28px 0;">
+
+      <h2>English Privacy Summary (Google OAuth Verification)</h2>
+      <p>
+        <strong>Céntimo</strong> (<code>com.rherale.centimo</code>, homepage <a href="https://rherale.github.io/Centimo/">rherale.github.io/Centimo</a>)
+        is an offline-first Android receipt scanner and expense tracker. All OCR and local AI inference run exclusively on the user's device; the developer operates no backend servers and collects no analytics or advertising data.
+        When the user optionally enables Google Drive backup, Céntimo requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.file</code> scope to store the user's own receipt photos and <code>Centimo_Gastos.xlsx</code> inside the <code>Centimo/</code> folder. Access and use of Google user data strictly adhere to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.
+      </p>
+    </main>
+
+    <footer>
+      <a href="index.html">← Volver a la página principal de Céntimo</a>
+    </footer>
+  </div>
+</body>
+</html>

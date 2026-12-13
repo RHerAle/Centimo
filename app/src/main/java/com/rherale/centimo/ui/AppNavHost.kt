@@ -166,6 +166,15 @@ fun AppNavHost(viewModel: AppViewModel) {
         }
     }
 
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val act = context as? Activity
+        if (result.resultCode == Activity.RESULT_OK && act != null) {
+            viewModel.onGoogleAccountSelected(act, result.data)
+        }
+    }
+
     fun launchCameraScan() {
         val activity = context as? Activity
         if (activity != null) {
@@ -373,10 +382,14 @@ fun AppNavHost(viewModel: AppViewModel) {
                         val act = context as? Activity
                         if (act != null) viewModel.connectAndSyncDrive(act)
                     },
+                    onChooseGoogleAccount = {
+                        accountPickerLauncher.launch(viewModel.buildChooseGoogleAccountIntent())
+                    },
                     onDisconnectDrive = { viewModel.disconnectDrive() },
                     onShowMessage = { viewModel.showToastMessage(it) },
                     onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
-                    onOpenGitHubReleases = { viewModel.openGitHubReleases() }
+                    onOpenGitHubReleases = { viewModel.openGitHubReleases() },
+                    onOpenPrivacyPolicy = { viewModel.openPrivacyPolicy() }
                 )
             }
 

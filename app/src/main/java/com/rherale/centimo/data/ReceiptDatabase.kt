@@ -137,6 +137,14 @@ class ReceiptDatabase(context: Context) :
         writableDatabase.update("receipts", values, "id = ?", arrayOf(receiptId.toString()))
     }
 
+    fun clearAllDrivePhotoInfo() {
+        val values = ContentValues().apply {
+            putNull("drive_photo_file_id")
+            putNull("drive_photo_link")
+        }
+        writableDatabase.update("receipts", values, null, null)
+    }
+
     fun deleteReceipt(receiptId: Long) {
         writableDatabase.delete("receipts", "id = ?", arrayOf(receiptId.toString()))
     }

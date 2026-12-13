@@ -313,15 +313,18 @@ class UiScreenshotAuditTest {
                     onSyncViaBridge = { _, _ -> },
                     onOpenAppsScriptPortal = {},
                     onConnectAndSyncDrive = {},
+                    onChooseGoogleAccount = {},
                     onDisconnectDrive = {},
                     onShowMessage = {},
                     onCheckUpdates = {},
                     onOpenGitHubReleases = {},
+                    onOpenPrivacyPolicy = {},
                     modifier = mod
                 )
             }
         }
         composeRule.onNodeWithText("Motor IA y Google Drive").assertIsDisplayed()
+        composeRule.onNodeWithText("Conectar con Google Drive").assertIsDisplayed()
         captureScreen("08a_settings_drive_ai.png")
 
         composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Actualizaciones OTA (GitHub)"))

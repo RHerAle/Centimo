@@ -108,6 +108,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
 
     private var otaDownloadJob: Job? = null
+    private var lastAccessToken: String? = null
 
     init {
         viewModelScope.launch {
@@ -577,11 +578,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectAndSyncDrive(activity: Activity) {
+    fun connectAndSyncDrive(activity: Activity, overrideEmail: String? = null) {
         viewModelScope.launch {
             _syncProgress.value = SyncProgress(isSyncing = true, stepLabel = "Conectando con Google Drive...")
-            when (val outcome = driveAuth.authorizeDrive(activity)) {
-                is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
+            val targetEmail = overrideEmail?.trim()?.takeIf { it.isNotBlank() }
+                ?: settings.value.driveAccountEmail.takeIf { it.isNotBlank() }
+            when (val outcome = driveAuth.authorizeDrive(activity, targetEmail)) {
+                is DriveAuthOutcome.Authorized -> {
+                    (outcome.accountEmail ?: targetEmail)?.let { settingsStore.setDriveAccountEmail(it) }
+                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = true)
+                }
                 is DriveAuthOutcome.NeedsResolution -> {
                     _syncProgress.value = SyncProgress()
                     _driveResolutionEvents.tryEmit(outcome.intentSender)
@@ -596,10 +602,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun handleDriveResolutionResult(activity: Activity, resultCode: Int, data: Intent?) {
         viewModelScope.launch {
             when (val outcome = driveAuth.handleAuthorizationResultIntent(activity, resultCode, data)) {
-                is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
+                is DriveAuthOutcome.Authorized -> {
+                    outcome.accountEmail?.let { settingsStore.setDriveAccountEmail(it) }
+                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = true)
+                }
                 is DriveAuthOutcome.NeedsResolution -> _driveResolutionEvents.tryEmit(outcome.intentSender)
                 is DriveAuthOutcome.Failed -> _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
             }
+        }
+    }
+
+    fun buildChooseGoogleAccountIntent(): Intent =
+        driveAuth.buildChooseGoogleAccountIntent(settings.value.driveAccountEmail.takeIf { it.isNotBlank() })
+
+    fun onGoogleAccountSelected(activity: Activity, data: Intent?) {
+        val chosenEmail = driveAuth.parseChosenAccountEmail(data) ?: return
+        viewModelScope.launch {
+            if (!chosenEmail.equals(settings.value.driveAccountEmail, ignoreCase = true)) {
+                lastAccessToken?.let { driveAuth.clearToken(it) }
+                lastAccessToken = null
+                settingsStore.clearDriveConnection(clearAccount = false)
+                repository.clearAllDrivePhotoLinks()
+                settingsStore.setDriveAccountEmail(chosenEmail)
+                settingsStore.setDriveSyncMode(DriveSyncMode.OAUTH)
+            }
+            connectAndSyncDrive(activity, chosenEmail)
         }
     }
 
@@ -609,14 +636,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnectDrive() {
         viewModelScope.launch {
-            settingsStore.clearDriveConnection()
+            lastAccessToken?.let { driveAuth.clearToken(it) }
+            lastAccessToken = null
+            settingsStore.clearDriveConnection(clearAccount = true)
             _statusMessage.value = "Sesión de Drive desconectada en la app."
         }
     }
 
-    private suspend fun runDriveSync(accessToken: String) {
+    private suspend fun runDriveSync(
+        activity: Activity,
+        accessToken: String,
+        allowAuthRetry: Boolean
+    ) {
+        lastAccessToken = accessToken
+        var needsReauth = false
         driveSync.syncAll(accessToken).collect { progress ->
-            _syncProgress.value = progress
+            if (progress.authExpired && allowAuthRetry) {
+                needsReauth = true
+            } else {
+                _syncProgress.value = progress
+            }
+        }
+        if (needsReauth) {
+            _syncProgress.value = SyncProgress(
+                isSyncing = true,
+                stepLabel = "Renovando sesión de Google Drive..."
+            )
+            driveAuth.clearToken(accessToken)
+            lastAccessToken = null
+            val targetEmail = settings.value.driveAccountEmail.takeIf { it.isNotBlank() }
+            when (val outcome = driveAuth.authorizeDrive(activity, targetEmail)) {
+                is DriveAuthOutcome.Authorized -> {
+                    (outcome.accountEmail ?: targetEmail)?.let { settingsStore.setDriveAccountEmail(it) }
+                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = false)
+                }
+                is DriveAuthOutcome.NeedsResolution -> {
+                    _syncProgress.value = SyncProgress()
+                    _driveResolutionEvents.tryEmit(outcome.intentSender)
+                }
+                is DriveAuthOutcome.Failed -> {
+                    _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
+                }
+            }
         }
     }
 
@@ -716,8 +777,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _shareIntentEvents.tryEmit(intent)
     }
 
+    fun openPrivacyPolicy() {
+        val intent = Intent(Intent.ACTION_VIEW, PRIVACY_POLICY_URL.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        _shareIntentEvents.tryEmit(intent)
+    }
+
     override fun onCleared() {
         super.onCleared()
         viewModelScope.launch { aiEngine.release() }
+    }
+
+    companion object {
+        const val PRIVACY_POLICY_URL = "https://rherale.github.io/Centimo/privacy.html"
     }
 }

@@ -210,10 +210,12 @@ fun PreviewSettingsLight() {
             onSyncViaBridge = { _, _ -> },
             onOpenAppsScriptPortal = {},
             onConnectAndSyncDrive = {},
+            onChooseGoogleAccount = {},
             onDisconnectDrive = {},
             onShowMessage = {},
             onCheckUpdates = {},
-            onOpenGitHubReleases = {}
+            onOpenGitHubReleases = {},
+            onOpenPrivacyPolicy = {}
         )
     }
 }

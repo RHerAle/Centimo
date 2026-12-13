@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Céntimo — Control de gastos e IA local para Android</title>
+  <meta name="description" content="Escanea tickets de compra con OCR e IA local (Gemma / Qwen), categoriza productos, exporta a Excel (.xlsx) y sincroniza tu Google Drive sin servidores externos.">
+  <style>
+    :root {
+      --bg: #FAF8F5;
+      --surface: #FFFFFF;
+      --primary: #D95D39;
+      --primary-dark: #B84726;
+      --secondary: #2D6A4F;
+      --text: #1F1B18;
+      --muted: #5F5852;
+      --border: #E8E1D9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #FFF;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 22px;
+    }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+      margin-left: 18px;
+    }
+    nav a:hover { color: var(--primary); }
+    .hero {
+      padding: 40px 0 28px;
+    }
+    .badge {
+      display: inline-block;
+      background: #E8F3ED;
+      color: var(--secondary);
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 2.8rem);
+      line-height: 1.15;
+      margin: 14px 0 12px;
+    }
+    .lead {
+      font-size: 1.12rem;
+      color: var(--muted);
+      max-width: 680px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 24px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      border: 1px solid var(--border);
+    }
+    .btn-primary {
+      background: var(--primary);
+      color: #FFF;
+      border-color: var(--primary);
+    }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin: 28px 0 36px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.05rem;
+      color: var(--primary-dark);
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .shots {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .shot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px;
+      text-align: center;
+    }
+    .shot img {
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+      display: block;
+    }
+    .shot span {
+      display: block;
+      margin-top: 8px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 0.9rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    footer a { color: var(--primary-dark); text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="index.html">
+        <div class="logo">¢</div>
+        <div>
+          <strong>Céntimo</strong><br>
+          <small style="color: var(--muted);">Hasta el último céntimo</small>
+        </div>
+      </a>
+      <nav>
+        <a href="https://github.com/RHerAle/Centimo/releases">Descargar APK</a>
+        <a href="privacy.html">Política de Privacidad</a>
+        <a href="https://github.com/RHerAle/Centimo">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="badge">100 % IA en local · Sin servidores propios</span>
+      <h1>Tus tickets, tus categorías y tu Excel, sin entregar tus datos a terceros.</h1>
+      <p class="lead">
+        Céntimo es una app Android nativa que escanea facturas de supermercados y comercios,
+        clasifica cada producto mediante OCR espacial e inteligencia artificial ejecutada dentro de tu teléfono
+        y te permite guardar copias de seguridad en tu propio Google Drive.
+      </p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/RHerAle/Centimo/releases/latest">Descargar última versión (APK)</a>
+        <a class="btn btn-secondary" href="privacy.html">Leer Política de Privacidad</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h3>OCR + IA Multimodal local</h3>
+        <p>Combina Google ML Kit espacial con modelos LiteRT-LM (Gemma 4 / Qwen 3.5) descargables desde Hugging Face y respaldo determinista.</p>
+      </article>
+      <article class="card">
+        <h3>Reglas que aprenden contigo</h3>
+        <p>Corrige cualquier producto en un toque y recuerda la categoría para futuros tickets. Detecta la tienda física real frente a la sede fiscal.</p>
+      </article>
+      <article class="card">
+        <h3>Excel .xlsx con 4 hojas</h3>
+        <p>Exporta libro nativo con fórmulas <code>SUMIF</code>/<code>COUNTIF</code>, detalle de productos, tiendas y enlaces a las fotos.</p>
+      </article>
+      <article class="card">
+        <h3>Tu propio Google Drive</h3>
+        <p>Conecta tu cuenta Google mediante permiso mínimo <code>drive.file</code> (o Puente Apps Script personal) para guardar fotos y Excel en <code>Centimo/</code>.</p>
+      </article>
+    </section>
+
+    <section>
+      <h2>Vista previa de la aplicación</h2>
+      <div class="shots">
+        <div class="shot">
+          <img src="screenshots/dashboard.png" alt="Resumen mensual en Céntimo">
+          <span>Resumen mensual</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/facturas.png" alt="Listado de facturas en Céntimo">
+          <span>Historial de facturas</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/detalle.png" alt="Detalle y categorías en Céntimo">
+          <span>Detalle y categorías</span>
+        </div>
+        <div class="shot">
+          <img src="screenshots/ia_ota.png" alt="Motor IA local y Google Drive">
+          <span>IA local y Google Drive</span>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>© 2026 Céntimo · Desarrollado por <a href="https://github.com/RHerAle">RHerAle</a></span>
+      <span>
+        <a href="privacy.html">Política de Privacidad</a> ·
+        <a href="https://github.com/RHerAle/Centimo">Código fuente en GitHub</a>
+      </span>
+    </footer>
+  </div>
+</body>
+</html>

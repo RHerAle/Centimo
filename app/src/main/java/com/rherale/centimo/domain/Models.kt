@@ -255,5 +255,6 @@ data class SyncProgress(
     val current: Int = 0,
     val total: Int = 0,
     val error: String? = null,
-    val completedMessage: String? = null
+    val completedMessage: String? = null,
+    val authExpired: Boolean = false
 )

@@ -103,10 +103,12 @@ fun SettingsAiDriveScreen(
     onSyncViaBridge: (String, String) -> Unit,
     onOpenAppsScriptPortal: () -> Unit,
     onConnectAndSyncDrive: () -> Unit,
+    onChooseGoogleAccount: () -> Unit,
     onDisconnectDrive: () -> Unit,
     onShowMessage: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenGitHubReleases: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -137,7 +139,7 @@ fun SettingsAiDriveScreen(
         item {
             Text("Motor IA y Google Drive", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Modelos locales de Hugging Face (16 GB RAM) y copia en tu Google Drive.",
+                "Modelos de IA 100% en tu móvil (Hugging Face) y copia en tu Google Drive.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -171,18 +173,51 @@ fun SettingsAiDriveScreen(
 
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
-                            selected = settings.driveSyncMode == DriveSyncMode.BRIDGE,
-                            onClick = { onSetDriveSyncMode(DriveSyncMode.BRIDGE) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                        ) { Text("Puente rápido") }
-                        SegmentedButton(
                             selected = settings.driveSyncMode == DriveSyncMode.OAUTH,
                             onClick = { onSetDriveSyncMode(DriveSyncMode.OAUTH) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) { Text("Cuenta Google") }
+                        SegmentedButton(
+                            selected = settings.driveSyncMode == DriveSyncMode.BRIDGE,
+                            onClick = { onSetDriveSyncMode(DriveSyncMode.BRIDGE) },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                        ) { Text("OAuth Cloud") }
+                        ) { Text("Puente personal") }
                     }
 
-                    if (settings.driveSyncMode == DriveSyncMode.BRIDGE) {
+                    if (settings.driveSyncMode == DriveSyncMode.OAUTH) {
+                        if (settings.driveAccountEmail.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                            ) {
+                                Text(
+                                    text = "Cuenta seleccionada: ${settings.driveAccountEmail}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onConnectAndSyncDrive,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (settings.driveConnected) "Sincronizar ahora ($unsyncedCount nuevas)"
+                                else "Conectar con Google Drive"
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onChooseGoogleAccount,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Elegir / cambiar cuenta Google")
+                        }
+                    } else {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
@@ -201,6 +236,11 @@ fun SettingsAiDriveScreen(
                                         "2. Pulsa Implementar → Nueva implementación → Aplicación web → Quién tiene acceso: Cualquier usuario.\n" +
                                         "3. Pega aquí la URL (/exec) y pulsa Sincronizar.",
                                     style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    "Solo uso personal: no compartas tu URL ni tu clave con otras personas.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -256,42 +296,6 @@ fun SettingsAiDriveScreen(
                                 else "Probar y sincronizar con Drive"
                             )
                         }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("Requiere alta en Google Cloud Console:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                Text("Paquete: ${context.packageName}", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "SHA-1: $installedSha1",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
-                                )
-                                OutlinedButton(
-                                    onClick = { copyToClipboard("Centimo SHA-1", installedSha1, "SHA-1 copiado al portapapeles") }
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copiar SHA-1")
-                                }
-                            }
-                        }
-
-                        Button(
-                            onClick = onConnectAndSyncDrive,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.CloudSync, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (settings.driveConnected) "Sincronizar por OAuth ($unsyncedCount nuevas)"
-                                else "Conectar con cuenta Google (OAuth)"
-                            )
-                        }
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -335,7 +339,7 @@ fun SettingsAiDriveScreen(
                         TextButton(onClick = { showDriveHelp = !showDriveHelp }) {
                             Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (showDriveHelp) "Ocultar ayuda" else "¿Por qué falla OAuth?")
+                            Text(if (showDriveHelp) "Ocultar ayuda" else "Ayuda OAuth / SHA-1")
                         }
                         if (settings.driveConnected) {
                             TextButton(onClick = onDisconnectDrive) {
@@ -349,12 +353,33 @@ fun SettingsAiDriveScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         ) {
-                            Text(
-                                text = "• Google exige que el dueño de la app cree un proyecto y ID de cliente OAuth en Google Cloud Console para usar el inicio de sesión nativo.\n" +
-                                    "• Por eso recomendamos «Puente rápido»: copias un script de 40 líneas en tu propio script.google.com y tu móvil sube fotos y Excel directamente a tu Drive sin Google Cloud.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "• Céntimo usa el permiso no sensible drive.file: cada usuario guarda fotos y Excel solo en su propia carpeta Centimo/.\n" +
+                                        "• Datos para Google Cloud Console del desarrollador:\n" +
+                                        "  Paquete: ${context.packageName}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    "SHA-1: $installedSha1",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+                                )
+                                OutlinedButton(
+                                    onClick = { copyToClipboard("Centimo SHA-1", installedSha1, "SHA-1 copiado al portapapeles") }
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copiar SHA-1")
+                                }
+                                Text(
+                                    text = "• Para uso individual rápido sin Google Cloud Console también tienes la pestaña «Puente personal».",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -522,6 +547,11 @@ fun SettingsAiDriveScreen(
                         OutlinedButton(onClick = onOpenGitHubReleases) {
                             Text("Releases")
                         }
+                    }
+                    TextButton(onClick = onOpenPrivacyPolicy) {
+                        Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Política de privacidad")
                     }
                 }
             }

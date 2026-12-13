@@ -1,5 +1,7 @@
 package com.rherale.centimo.drive
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -17,7 +19,7 @@ import kotlinx.coroutines.tasks.await
 import java.security.MessageDigest
 
 sealed interface DriveAuthOutcome {
-    data class Authorized(val accessToken: String) : DriveAuthOutcome
+    data class Authorized(val accessToken: String, val accountEmail: String? = null) : DriveAuthOutcome
     data class NeedsResolution(val intentSender: IntentSender) : DriveAuthOutcome
     data class Failed(val message: String) : DriveAuthOutcome
 }
@@ -26,12 +28,14 @@ class GoogleDriveAuthManager(private val context: Context) {
 
     private val driveFileScope = Scope("https://www.googleapis.com/auth/drive.file")
 
-    suspend fun authorizeDrive(activity: Activity): DriveAuthOutcome {
+    suspend fun authorizeDrive(activity: Activity, accountEmail: String? = null): DriveAuthOutcome {
         return try {
-            val request = AuthorizationRequest.Builder()
+            val builder = AuthorizationRequest.Builder()
                 .setRequestedScopes(listOf(driveFileScope))
-                .build()
-            val result = Identity.getAuthorizationClient(activity).authorize(request).await()
+            accountEmail?.trim()?.takeIf { it.isNotBlank() }?.let { email ->
+                builder.setAccount(Account(email, "com.google"))
+            }
+            val result = Identity.getAuthorizationClient(activity).authorize(builder.build()).await()
             parseAuthResult(result)
         } catch (apiEx: ApiException) {
             DriveAuthOutcome.Failed(describeApiFailure(activity, apiEx.statusCode, apiEx.message))
@@ -77,6 +81,22 @@ class GoogleDriveAuthManager(private val context: Context) {
         }
     }
 
+    fun buildChooseGoogleAccountIntent(currentEmail: String?): Intent {
+        val selected = currentEmail?.trim()?.takeIf { it.isNotBlank() }?.let { Account(it, "com.google") }
+        return AccountManager.newChooseAccountIntent(
+            selected,
+            null,
+            arrayOf("com.google"),
+            null,
+            null,
+            null,
+            null
+        )
+    }
+
+    fun parseChosenAccountEmail(data: Intent?): String? =
+        data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim()?.takeIf { it.isNotBlank() }
+
     suspend fun clearToken(token: String) {
         runCatching {
             val req = ClearTokenRequest.builder().setToken(token).build()
@@ -93,7 +113,8 @@ class GoogleDriveAuthManager(private val context: Context) {
         }
         val token = result.accessToken
         return if (!token.isNullOrBlank()) {
-            DriveAuthOutcome.Authorized(token)
+            val email = result.toGoogleSignInAccount()?.email?.takeIf { it.isNotBlank() }
+            DriveAuthOutcome.Authorized(token, email)
         } else {
             DriveAuthOutcome.Failed("Google Play Services no devolvió un token de acceso válido.")
         }

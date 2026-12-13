@@ -106,7 +106,7 @@ fun DashboardScreen(
                 Column {
                     Text("Céntimo", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        "Hasta el último céntimo · Valencia",
+                        "Hasta el último céntimo · Control de gastos",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -295,7 +295,7 @@ private fun EmptyDashboardCard(
         ) {
             Text("Bienvenido a tu control de gastos", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Puedes empezar importando directamente tu archivo ParaApp-Facturas.zip con las 48 facturas de Valencia, o escaneando un ticket nuevo.",
+                "Empieza escaneando un ticket con la cámara, eligiendo fotos de tu galería o importando un archivo .zip con tus facturas.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

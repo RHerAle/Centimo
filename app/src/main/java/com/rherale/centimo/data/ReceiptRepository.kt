@@ -48,6 +48,11 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
             _receipts.value = db.getAllReceipts()
         }
 
+    suspend fun clearAllDrivePhotoLinks() = withContext(Dispatchers.IO) {
+        db.clearAllDrivePhotoInfo()
+        _receipts.value = db.getAllReceipts()
+    }
+
     suspend fun deleteReceipt(receipt: Receipt) = withContext(Dispatchers.IO) {
         db.deleteReceipt(receipt.id)
         if (receipt.imagePath.isNotBlank()) {

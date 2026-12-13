@@ -21,17 +21,14 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+class DriveUnauthorizedException(message: String) : RuntimeException(message)
+
 class GoogleDriveSyncManager(
     private val repository: ReceiptRepository,
     private val settingsStore: SettingsStore,
-    private val exporter: LocalShareExporter
+    private val exporter: LocalShareExporter,
+    private val client: OkHttpClient = defaultHttpClient()
 ) {
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .build()
 
     fun syncAll(accessToken: String): Flow<SyncProgress> = flow {
         try {
@@ -124,6 +121,14 @@ class GoogleDriveSyncManager(
                     completedMessage = "Sincronizado en Google Drive: ${pendingPhotos.size} fotos nuevas + Excel actualizado."
                 )
             )
+        } catch (e: DriveUnauthorizedException) {
+            emit(
+                SyncProgress(
+                    isSyncing = false,
+                    error = e.message ?: "Sesión de Google Drive caducada (HTTP 401).",
+                    authExpired = true
+                )
+            )
         } catch (t: Throwable) {
             emit(
                 SyncProgress(
@@ -157,6 +162,7 @@ class GoogleDriveSyncManager(
             .build()
 
         client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw DriveUnauthorizedException("Sesión de Google Drive caducada (HTTP 401).")
             val bodyStr = resp.body.string()
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Drive API (${resp.code}) creando carpeta $folderName: $bodyStr")
@@ -172,6 +178,7 @@ class GoogleDriveSyncManager(
             .get()
             .build()
         return client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw DriveUnauthorizedException("Sesión de Google Drive caducada (HTTP 401).")
             if (!resp.isSuccessful) return false
             val obj = JSONObject(resp.body.string())
             !obj.optBoolean("trashed", false)
@@ -196,6 +203,7 @@ class GoogleDriveSyncManager(
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw DriveUnauthorizedException("Sesión de Google Drive caducada (HTTP 401).")
             if (!resp.isSuccessful) return null
             val files = JSONObject(resp.body.string()).optJSONArray("files") ?: return null
             return if (files.length() > 0) files.getJSONObject(0).getString("id") else null
@@ -227,6 +235,7 @@ class GoogleDriveSyncManager(
             .build()
 
         client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw DriveUnauthorizedException("Sesión de Google Drive caducada (HTTP 401).")
             val respText = resp.body.string()
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Error subiendo $fileName (${resp.code}): $respText")
@@ -243,9 +252,18 @@ class GoogleDriveSyncManager(
             .patch(file.asRequestBody(mimeType.toMediaType()))
             .build()
         client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw DriveUnauthorizedException("Sesión de Google Drive caducada (HTTP 401).")
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Error actualizando Excel en Drive (${resp.code}): ${resp.body.string()}")
             }
         }
+    }
+
+    companion object {
+        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .build()
     }
 }

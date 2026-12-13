@@ -31,7 +31,8 @@ data class AppSettings(
     val lastDriveSyncAt: Long = 0L,
     val driveBridgeUrl: String = "",
     val driveBridgeToken: String = "",
-    val driveSyncMode: DriveSyncMode = DriveSyncMode.BRIDGE
+    val driveSyncMode: DriveSyncMode = DriveSyncMode.OAUTH,
+    val driveAccountEmail: String = ""
 )
 
 class SettingsStore(private val context: Context) {
@@ -48,6 +49,7 @@ class SettingsStore(private val context: Context) {
         val DRIVE_BRIDGE_URL = stringPreferencesKey("drive_bridge_url")
         val DRIVE_BRIDGE_TOKEN = stringPreferencesKey("drive_bridge_token")
         val DRIVE_SYNC_MODE = stringPreferencesKey("drive_sync_mode")
+        val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -65,7 +67,8 @@ class SettingsStore(private val context: Context) {
             driveBridgeUrl = prefs[Keys.DRIVE_BRIDGE_URL] ?: "",
             driveBridgeToken = prefs[Keys.DRIVE_BRIDGE_TOKEN] ?: "",
             driveSyncMode = DriveSyncMode.entries.firstOrNull { it.name == prefs[Keys.DRIVE_SYNC_MODE] }
-                ?: DriveSyncMode.BRIDGE
+                ?: DriveSyncMode.OAUTH,
+            driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL] ?: ""
         )
     }
 
@@ -83,6 +86,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDriveSyncMode(mode: DriveSyncMode) {
         context.dataStore.edit { it[Keys.DRIVE_SYNC_MODE] = mode.name }
+    }
+
+    suspend fun setDriveAccountEmail(email: String) {
+        context.dataStore.edit { it[Keys.DRIVE_ACCOUNT_EMAIL] = email.trim() }
     }
 
     suspend fun setDriveBridgeConfig(url: String, token: String) {
@@ -123,12 +130,15 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun clearDriveConnection() {
+    suspend fun clearDriveConnection(clearAccount: Boolean = true) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DRIVE_CONNECTED] = false
             prefs.remove(Keys.DRIVE_APP_FOLDER_ID)
             prefs.remove(Keys.DRIVE_PHOTOS_FOLDER_ID)
             prefs.remove(Keys.DRIVE_EXCEL_FILE_ID)
+            if (clearAccount) {
+                prefs.remove(Keys.DRIVE_ACCOUNT_EMAIL)
+            }
         }
     }
 }

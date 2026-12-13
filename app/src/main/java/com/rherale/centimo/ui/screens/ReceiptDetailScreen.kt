@@ -1,0 +1,714 @@
+package com.rherale.centimo.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
+import com.rherale.centimo.ai.SpanishDeterministicParser
+import com.rherale.centimo.domain.AnalysisMode
+import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.domain.ReceiptItem
+import com.rherale.centimo.ui.Formatters
+import com.rherale.centimo.ui.components.CategoryPickerDialog
+import com.rherale.centimo.ui.components.CategoryPill
+import com.rherale.centimo.ui.theme.OliveGreen
+import com.rherale.centimo.ui.theme.OliveGreenContainer
+import com.rherale.centimo.ui.theme.SaffronContainer
+import java.io.File
+import kotlin.math.abs
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReceiptDetailScreen(
+    receipt: Receipt?,
+    onBack: () -> Unit,
+    onUpdateReceipt: (Receipt) -> Unit,
+    onUpdateItemCategory: (Receipt, Int, ExpenseCategory, Boolean) -> Unit,
+    onReanalyze: (Receipt, AnalysisMode) -> Unit,
+    onDeleteReceipt: (Receipt) -> Unit
+) {
+    if (receipt == null) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Detalle de factura") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Volver")
+                        }
+                    }
+                )
+            }
+        ) { pad ->
+            Box(modifier = Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Text("Factura no encontrada")
+            }
+        }
+        return
+    }
+
+    var showZoomImage by remember { mutableStateOf(false) }
+    var showEditHeader by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showOcrRaw by remember { mutableStateOf(false) }
+    var categoryPickerIdx by remember { mutableIntStateOf(-1) }
+    var editingItemIdx by remember { mutableIntStateOf(-2) } // -1 = new item, >=0 = edit index
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            receipt.merchantName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${receipt.dateIso.ifBlank { "Sin fecha" }} · ${Formatters.euro(receipt.total)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Volver")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showEditHeader = true }) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Editar datos")
+                    }
+                    IconButton(onClick = { showDeleteConfirm = true }) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Image preview + Metadata card
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val imgFile = remember(receipt.imagePath) { File(receipt.imagePath) }
+                        if (receipt.imagePath.isNotBlank() && imgFile.exists()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showZoomImage = true }
+                            ) {
+                                AsyncImage(
+                                    model = imgFile,
+                                    contentDescription = "Foto del ticket",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.Black.copy(alpha = 0.65f)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ZoomIn,
+                                        contentDescription = "Ampliar",
+                                        tint = Color.White,
+                                        modifier = Modifier.padding(4.dp).size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(receipt.merchantName, style = MaterialTheme.typography.titleLarge)
+                            if (receipt.storeBranch.isNotBlank()) {
+                                Text("Tienda: ${receipt.storeBranch}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (receipt.storeAddress.isNotBlank()) {
+                                Text(
+                                    "${receipt.storeAddress} · ${receipt.city}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                "Fecha: ${receipt.dateIso.ifBlank { "Sin fecha" }} ${receipt.timeStr}",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (receipt.paymentMethod.isNotBlank()) {
+                                Text(
+                                    "Pago: ${receipt.paymentMethod}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                "Motor: ${receipt.analysisEngine}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Arithmetic Reconciliation Banner
+            item {
+                val itemsSum = receipt.itemsSum
+                val diff = receipt.total - itemsSum
+                val ok = abs(diff) <= 0.03 && receipt.items.isNotEmpty()
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (ok) OliveGreenContainer else SaffronContainer
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = if (ok) OliveGreen else Color(0xFF7A5200)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (ok) "Cuadre aritmético perfecto"
+                                else "Diferencia de ${Formatters.euro(diff)} (revisar artículos o total)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ok) OliveGreen else Color(0xFF7A5200)
+                            )
+                            Text(
+                                text = "Suma líneas: ${Formatters.euro(itemsSum)} · Total ticket: ${Formatters.euro(receipt.total)}",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Re-analyze action row
+            if (receipt.imagePath.isNotBlank() && File(receipt.imagePath).exists()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onReanalyze(receipt, AnalysisMode.OCR_PLUS_LLM_TEXT) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-analizar IA")
+                        }
+                        OutlinedButton(
+                            onClick = { onReanalyze(receipt, AnalysisMode.VISION_PLUS_OCR) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.ImageSearch, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-analizar Visión")
+                        }
+                    }
+                }
+            }
+
+            // Items header + Add button
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Artículos (${receipt.items.size})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    TextButton(onClick = { editingItemIdx = -1 }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Añadir línea")
+                    }
+                }
+            }
+
+            itemsIndexed(receipt.items) { idx, item ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editingItemIdx = idx },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    item.normalizedName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (!item.rawName.equals(item.normalizedName, ignoreCase = true)) {
+                                    Text(
+                                        "Ticket: ${item.rawName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                Formatters.euro(item.totalPrice),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CategoryPill(
+                                category = item.category,
+                                onClick = { categoryPickerIdx = idx }
+                            )
+                            Text(
+                                buildString {
+                                    append(Formatters.qty(item.quantity, item.unit))
+                                    item.unitPrice?.let { append(" · ${Formatters.euro(it)}/${item.unit}") }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Raw OCR Inspector
+            if (receipt.rawOcrText.isNotBlank()) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showOcrRaw = !showOcrRaw },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Texto OCR espacial detectado", style = MaterialTheme.typography.labelMedium)
+                                Icon(
+                                    if (showOcrRaw) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = null
+                                )
+                            }
+                            if (showOcrRaw) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    receipt.rawOcrText,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
+    }
+
+    if (categoryPickerIdx in receipt.items.indices) {
+        val targetItem = receipt.items[categoryPickerIdx]
+        CategoryPickerDialog(
+            currentCategory = targetItem.category,
+            productName = targetItem.normalizedName,
+            onDismiss = { categoryPickerIdx = -1 },
+            onSelect = { cat, rememberRule ->
+                onUpdateItemCategory(receipt, categoryPickerIdx, cat, rememberRule)
+                categoryPickerIdx = -1
+            }
+        )
+    }
+
+    if (editingItemIdx >= -1) {
+        val existing = receipt.items.getOrNull(editingItemIdx)
+        EditReceiptItemDialog(
+            item = existing,
+            onDismiss = { editingItemIdx = -2 },
+            onSave = { saved ->
+                val list = receipt.items.toMutableList()
+                if (editingItemIdx == -1) {
+                    list.add(saved)
+                } else {
+                    list[editingItemIdx] = saved
+                }
+                onUpdateReceipt(receipt.copy(items = list))
+                editingItemIdx = -2
+            },
+            onDelete = existing?.let {
+                {
+                    val list = receipt.items.toMutableList()
+                    list.removeAt(editingItemIdx)
+                    onUpdateReceipt(receipt.copy(items = list))
+                    editingItemIdx = -2
+                }
+            }
+        )
+    }
+
+    if (showEditHeader) {
+        EditReceiptHeaderDialog(
+            receipt = receipt,
+            onDismiss = { showEditHeader = false },
+            onSave = { updated ->
+                onUpdateReceipt(updated)
+                showEditHeader = false
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("¿Eliminar factura?") },
+            text = { Text("Se eliminará ${receipt.merchantName} (${Formatters.euro(receipt.total)}) y su foto local.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteReceipt(receipt)
+                        onBack()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showZoomImage && receipt.imagePath.isNotBlank()) {
+        ZoomableReceiptImageDialog(
+            imagePath = receipt.imagePath,
+            onDismiss = { showZoomImage = false }
+        )
+    }
+}
+
+@Composable
+private fun ZoomableReceiptImageDialog(imagePath: String, onDismiss: () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            AsyncImage(
+                model = File(imagePath),
+                contentDescription = "Imagen completa",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                        }
+                    }
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y
+                    )
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditReceiptHeaderDialog(
+    receipt: Receipt,
+    onDismiss: () -> Unit,
+    onSave: (Receipt) -> Unit
+) {
+    var merchant by remember { mutableStateOf(receipt.merchantName) }
+    var branch by remember { mutableStateOf(receipt.storeBranch) }
+    var address by remember { mutableStateOf(receipt.storeAddress) }
+    var city by remember { mutableStateOf(receipt.city) }
+    var dateIso by remember { mutableStateOf(receipt.dateIso) }
+    var timeStr by remember { mutableStateOf(receipt.timeStr) }
+    var payment by remember { mutableStateOf(receipt.paymentMethod) }
+    var totalStr by remember { mutableStateOf(receipt.total.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar datos del ticket") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Comercio") }, singleLine = true)
+                OutlinedTextField(value = branch, onValueChange = { branch = it }, label = { Text("Tienda / Sucursal") }, singleLine = true)
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Dirección física") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("Ciudad") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(
+                        value = totalStr,
+                        onValueChange = { totalStr = it },
+                        label = { Text("Total (€)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = dateIso, onValueChange = { dateIso = it }, label = { Text("Fecha (YYYY-MM-DD)") }, modifier = Modifier.weight(1.3f), singleLine = true)
+                    OutlinedTextField(value = timeStr, onValueChange = { timeStr = it }, label = { Text("Hora") }, modifier = Modifier.weight(0.7f), singleLine = true)
+                }
+                OutlinedTextField(value = payment, onValueChange = { payment = it }, label = { Text("Método de pago") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val total = SpanishDeterministicParser.parseSpanishDecimal(totalStr) ?: receipt.total
+                onSave(
+                    receipt.copy(
+                        merchantName = merchant.trim().ifBlank { receipt.merchantName },
+                        storeBranch = branch.trim(),
+                        storeAddress = address.trim(),
+                        city = city.trim().ifBlank { "Valencia" },
+                        dateIso = dateIso.trim(),
+                        timeStr = timeStr.trim(),
+                        paymentMethod = payment.trim(),
+                        total = total
+                    )
+                )
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun EditReceiptItemDialog(
+    item: ReceiptItem?,
+    onDismiss: () -> Unit,
+    onSave: (ReceiptItem) -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    var name by remember { mutableStateOf(item?.normalizedName ?: "") }
+    var qtyStr by remember { mutableStateOf((item?.quantity ?: 1.0).toString()) }
+    var unit by remember { mutableStateOf(item?.unit ?: "ud") }
+    var totalStr by remember { mutableStateOf((item?.totalPrice ?: 0.0).toString()) }
+    var category by remember { mutableStateOf(item?.category ?: ExpenseCategory.DESPENSA_PASTA) }
+    var showCatList by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (item == null) "Nuevo producto" else "Editar producto") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Producto") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = qtyStr,
+                        onValueChange = { qtyStr = it },
+                        label = { Text("Cantidad") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                    OutlinedTextField(
+                        value = unit,
+                        onValueChange = { unit = it },
+                        label = { Text("Unidad") },
+                        modifier = Modifier.weight(0.8f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = totalStr,
+                        onValueChange = { totalStr = it },
+                        label = { Text("Total (€)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+                CategoryPill(category = category, onClick = { showCatList = true })
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val qty = SpanishDeterministicParser.parseSpanishDecimal(qtyStr) ?: 1.0
+                val total = SpanishDeterministicParser.parseSpanishDecimal(totalStr) ?: 0.0
+                val cleanName = name.trim().ifBlank { "Producto" }
+                onSave(
+                    (item ?: ReceiptItem(
+                        rawName = cleanName,
+                        normalizedName = cleanName,
+                        category = category,
+                        totalPrice = total
+                    )).copy(
+                        normalizedName = cleanName,
+                        rawName = item?.rawName ?: cleanName,
+                        quantity = qty,
+                        unit = unit.trim().ifBlank { "ud" },
+                        totalPrice = total,
+                        category = category,
+                        subcategory = category.defaultSubcategory
+                    )
+                )
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Borrar", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancelar") }
+            }
+        }
+    )
+
+    if (showCatList) {
+        CategoryPickerDialog(
+            currentCategory = category,
+            productName = name,
+            onDismiss = { showCatList = false },
+            onSelect = { selected, _ ->
+                category = selected
+                showCatList = false
+            }
+        )
+    }
+}

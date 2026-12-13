@@ -1,0 +1,450 @@
+package com.rherale.centimo.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.IntentSender
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.rherale.centimo.BuildConfig
+import com.rherale.centimo.domain.AiModelSpec
+import com.rherale.centimo.ui.components.BatchProgressDialog
+import com.rherale.centimo.ui.components.OtaUpdateDialog
+import com.rherale.centimo.ui.components.ScanSourceBottomSheet
+import com.rherale.centimo.ui.components.SyncProgressDialog
+import com.rherale.centimo.ui.screens.AnalyticsScreen
+import com.rherale.centimo.ui.screens.DashboardScreen
+import com.rherale.centimo.ui.screens.ReceiptDetailScreen
+import com.rherale.centimo.ui.screens.ReceiptsScreen
+import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
+import java.io.File
+
+private object Routes {
+    const val DASHBOARD = "dashboard"
+    const val RECEIPTS = "receipts"
+    const val ANALYTICS = "analytics"
+    const val SETTINGS = "settings"
+    const val DETAIL = "receipt/{id}"
+}
+
+@Composable
+fun AppNavHost(viewModel: AppViewModel) {
+    val context = LocalContext.current
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val receipts by viewModel.receipts.collectAsState()
+    val categoryRules by viewModel.categoryRules.collectAsState()
+    val settings by viewModel.settings.collectAsState()
+    val downloadedModelIds by viewModel.downloadedModelIds.collectAsState()
+    val downloadState by viewModel.downloadState.collectAsState()
+    val batchProgress by viewModel.batchProgress.collectAsState()
+    val syncProgress by viewModel.syncProgress.collectAsState()
+    val updateUiState by viewModel.updateUiState.collectAsState()
+    val isAnalyzingSingle by viewModel.isAnalyzingSingle.collectAsState()
+    val statusMessage by viewModel.statusMessage.collectAsState()
+
+    var showScanSheet by remember { mutableStateOf(false) }
+    var pendingModelImportSpec by remember { mutableStateOf<AiModelSpec?>(null) }
+    var cameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Launchers
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importMultipleImageUris(uris)
+    }
+
+    val zipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importZipUri(uri)
+    }
+
+    val localModelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingModelImportSpec
+        pendingModelImportSpec = null
+        if (uri != null && target != null) {
+            viewModel.importLocalModel(uri, target)
+        }
+    }
+
+    val createExcelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) viewModel.exportExcelToUri(uri)
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = cameraCaptureUri
+        if (success && uri != null) {
+            viewModel.scanSingleImageUri(uri)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val uri = createTempCameraUri(context)
+            cameraCaptureUri = uri
+            takePictureLauncher.launch(uri)
+        }
+    }
+
+    val mlKitScannerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pages = scanResult?.pages
+            if (!pages.isNullOrEmpty()) {
+                val uris = pages.map { it.imageUri }
+                if (uris.size == 1) viewModel.scanSingleImageUri(uris.first())
+                else viewModel.importMultipleImageUris(uris)
+            }
+        }
+    }
+
+    val driveResolutionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleDriveResolutionResult(result.resultCode, result.data)
+    }
+
+    fun launchCameraScan() {
+        val activity = context as? Activity
+        if (activity != null) {
+            val options = GmsDocumentScannerOptions.Builder()
+                .setGalleryImportAllowed(true)
+                .setPageLimit(5)
+                .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                .build()
+            GmsDocumentScanning.getClient(options)
+                .getStartScanIntent(activity)
+                .addOnSuccessListener { intentSender ->
+                    mlKitScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener {
+                    // Fallback directo a cámara del sistema si el escáner Play Services no está disponible
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        val uri = createTempCameraUri(context)
+                        cameraCaptureUri = uri
+                        takePictureLauncher.launch(uri)
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+        }
+    }
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.shareIntentEvents.collect { intent ->
+            context.startActivity(intent)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.navigateToReceiptEvents.collect { id ->
+            navController.navigate("receipt/$id")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkForUpdates(manual = false)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.driveResolutionEvents.collect { sender: IntentSender ->
+            driveResolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }
+    }
+
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val showBottomChrome = currentRoute in setOf(
+        Routes.DASHBOARD,
+        Routes.RECEIPTS,
+        Routes.ANALYTICS,
+        Routes.SETTINGS
+    )
+
+    val showScanFab = currentRoute in setOf(
+        Routes.DASHBOARD,
+        Routes.RECEIPTS,
+        Routes.ANALYTICS
+    )
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            if (showScanFab) {
+                ExtendedFloatingActionButton(
+                    onClick = { showScanSheet = true },
+                    icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
+                    text = { Text("Escanear") },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            }
+        },
+        bottomBar = {
+            if (showBottomChrome) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.DASHBOARD,
+                        onClick = {
+                            navController.navigate(Routes.DASHBOARD) {
+                                popUpTo(Routes.DASHBOARD) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
+                        label = { Text("Resumen") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.RECEIPTS,
+                        onClick = {
+                            navController.navigate(Routes.RECEIPTS) {
+                                popUpTo(Routes.DASHBOARD) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null) },
+                        label = { Text("Facturas") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.ANALYTICS,
+                        onClick = {
+                            navController.navigate(Routes.ANALYTICS) {
+                                popUpTo(Routes.DASHBOARD) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
+                        label = { Text("Categorías") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.SETTINGS,
+                        onClick = {
+                            navController.navigate(Routes.SETTINGS) {
+                                popUpTo(Routes.DASHBOARD) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                        label = { Text("IA y Drive") }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = Routes.DASHBOARD,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(Routes.DASHBOARD) {
+                DashboardScreen(
+                    receipts = receipts,
+                    settings = settings,
+                    downloadedModelIds = downloadedModelIds,
+                    onOpenScanSheet = { showScanSheet = true },
+                    onImportZip = { zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+                    onExportExcel = { viewModel.exportAndShareExcel() },
+                    onSyncDrive = { viewModel.connectAndSyncDrive() },
+                    onOpenAiSettings = { navController.navigate(Routes.SETTINGS) },
+                    onOpenCategoryAnalytics = { navController.navigate(Routes.ANALYTICS) },
+                    onOpenReceipt = { id -> navController.navigate("receipt/$id") }
+                )
+            }
+
+            composable(Routes.RECEIPTS) {
+                ReceiptsScreen(
+                    receipts = receipts,
+                    onOpenReceipt = { id -> navController.navigate("receipt/$id") }
+                )
+            }
+
+            composable(Routes.ANALYTICS) {
+                AnalyticsScreen(receipts = receipts)
+            }
+
+            composable(Routes.SETTINGS) {
+                SettingsAiDriveScreen(
+                    receipts = receipts,
+                    categoryRules = categoryRules,
+                    settings = settings,
+                    downloadedModelIds = downloadedModelIds,
+                    downloadState = downloadState,
+                    updateUiState = updateUiState,
+                    onDownloadModel = { viewModel.downloadModel(it) },
+                    onCancelDownload = { viewModel.cancelModelDownload() },
+                    onDeleteModel = { viewModel.deleteModel(it) },
+                    onActivateModel = { viewModel.setActiveModel(it) },
+                    onImportLocalModel = { spec ->
+                        pendingModelImportSpec = spec
+                        localModelLauncher.launch(arrayOf("*/*"))
+                    },
+                    onSetAnalysisMode = { viewModel.setAnalysisMode(it) },
+                    onSetAccelerator = { viewModel.setAccelerator(it) },
+                    onReanalyzeAllWithAi = { viewModel.reanalyzeAllWithActiveAi() },
+                    onSaveExcelDocument = { createExcelLauncher.launch("Centimo_Gastos.xlsx") },
+                    onShareExcel = { viewModel.exportAndShareExcel() },
+                    onShareBackupZip = { viewModel.exportAndShareBackupZip() },
+                    onConnectAndSyncDrive = { viewModel.connectAndSyncDrive() },
+                    onDisconnectDrive = { viewModel.disconnectDrive() },
+                    onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
+                    onOpenGitHubReleases = { viewModel.openGitHubReleases() }
+                )
+            }
+
+            composable(
+                route = Routes.DETAIL,
+                arguments = listOf(navArgument("id") { type = NavType.LongType })
+            ) { entry ->
+                val id = entry.arguments?.getLong("id") ?: -1L
+                val receipt = receipts.firstOrNull { it.id == id }
+                ReceiptDetailScreen(
+                    receipt = receipt,
+                    onBack = { navController.popBackStack() },
+                    onUpdateReceipt = { viewModel.updateReceipt(it) },
+                    onUpdateItemCategory = { r, idx, cat, rememberRule ->
+                        viewModel.updateItemCategory(r, idx, cat, rememberRule)
+                    },
+                    onReanalyze = { r, mode -> viewModel.reanalyzeReceipt(r, mode) },
+                    onDeleteReceipt = { viewModel.deleteReceipt(it) }
+                )
+            }
+        }
+    }
+
+    if (showScanSheet) {
+        ScanSourceBottomSheet(
+            onDismiss = { showScanSheet = false },
+            onScanCamera = { launchCameraScan() },
+            onPickGallery = {
+                galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onImportZip = {
+                zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            },
+            onCreateManual = { viewModel.createManualReceipt() }
+        )
+    }
+
+    BatchProgressDialog(
+        progress = batchProgress,
+        onDismiss = { viewModel.dismissBatchProgress() }
+    )
+
+    SyncProgressDialog(
+        progress = syncProgress,
+        onDismiss = { viewModel.dismissSyncProgress() }
+    )
+
+    OtaUpdateDialog(
+        state = updateUiState,
+        currentVersion = BuildConfig.VERSION_NAME,
+        onConfirmDownload = { viewModel.startOtaDownload(it) },
+        onCancelDownload = { viewModel.cancelOtaDownload() },
+        onDismiss = { viewModel.dismissUpdateDialog() },
+        onOpenInstallSettings = { viewModel.openInstallPermissionSettings() },
+        onRetryInstall = { viewModel.retryInstallDownloadedApk() },
+        onDismissPermission = { viewModel.dismissInstallPermissionPrompt() }
+    )
+
+    if (isAnalyzingSingle) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Analizando factura") },
+            text = {
+                Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                        Text(
+                            "Leyendo ticket con OCR espacial e IA local...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
+}
+
+private fun createTempCameraUri(context: android.content.Context): Uri {
+    val camDir = File(context.cacheDir, "camera").apply { mkdirs() }
+    val outFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+}

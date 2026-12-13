@@ -1,0 +1,168 @@
+package com.rherale.centimo.ai
+
+import android.content.Context
+import android.net.Uri
+import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiModelCatalog
+import com.rherale.centimo.domain.AiModelSpec
+import com.rherale.centimo.domain.AnalysisMode
+import com.rherale.centimo.domain.CategoryRule
+import com.rherale.centimo.domain.Receipt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+class ReceiptAnalysisCoordinator(
+    private val context: Context,
+    private val ocrEngine: MlKitOcrEngine,
+    private val aiEngine: LiteRtLmReceiptEngine,
+    private val modelManager: ModelDownloadManager
+) {
+
+    private val receiptsDir = File(context.filesDir, "receipts").apply { mkdirs() }
+
+    suspend fun copyUriToManagedFile(uri: Uri): Pair<File, String> = withContext(Dispatchers.IO) {
+        val outFile = File(receiptsDir, "ticket_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            outFile.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        } ?: throw IllegalStateException("No se pudo leer la imagen seleccionada")
+        val sha256 = computeSha256(outFile)
+        outFile to sha256
+    }
+
+    suspend fun copyStreamToManagedFile(input: InputStream, preferredExt: String = "jpg"): Pair<File, String> =
+        withContext(Dispatchers.IO) {
+            val ext = preferredExt.ifBlank { "jpg" }.lowercase()
+            val outFile = File(receiptsDir, "ticket_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext")
+            outFile.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+            val sha256 = computeSha256(outFile)
+            outFile to sha256
+        }
+
+    suspend fun analyzeImageFile(
+        imageFile: File,
+        imageSha256: String,
+        activeModelId: String,
+        analysisMode: AnalysisMode,
+        accelerator: AcceleratorPreference,
+        categoryRules: List<CategoryRule>,
+        forceMode: AnalysisMode? = null,
+        cachedOcrText: String? = null
+    ): Receipt {
+        val ocrText = cachedOcrText?.takeIf { it.isNotBlank() }
+            ?: ocrEngine.recognizeFile(imageFile)
+
+        val effectiveMode = forceMode ?: analysisMode
+        val spec: AiModelSpec = AiModelCatalog.byId(activeModelId)
+        val modelFile = modelManager.downloadedFileFor(spec.id)
+
+        if (modelFile != null && ocrText.isNotBlank()) {
+            try {
+                val aiReceipt = runOnDeviceModel(
+                    imageFile = imageFile,
+                    imageSha256 = imageSha256,
+                    ocrText = ocrText,
+                    modelFile = modelFile,
+                    spec = spec,
+                    mode = effectiveMode,
+                    accelerator = accelerator,
+                    categoryRules = categoryRules
+                )
+                if (aiReceipt != null) return aiReceipt
+            } catch (_: Throwable) {
+                // Respaldo determinista si falla el modelo local
+            }
+        }
+
+        return SpanishDeterministicParser.parse(
+            rawOcrText = ocrText,
+            imagePath = imageFile.absolutePath,
+            imageSha256 = imageSha256,
+            categoryRules = categoryRules
+        )
+    }
+
+    private suspend fun runOnDeviceModel(
+        imageFile: File,
+        imageSha256: String,
+        ocrText: String,
+        modelFile: File,
+        spec: AiModelSpec,
+        mode: AnalysisMode,
+        accelerator: AcceleratorPreference,
+        categoryRules: List<CategoryRule>
+    ): Receipt? {
+        val shouldUseVisionDirectly = mode == AnalysisMode.VISION_PLUS_OCR && spec.supportsVision
+        if (shouldUseVisionDirectly) {
+            val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
+            val json = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)
+            return ReceiptJsonParser.parse(
+                jsonText = json,
+                rawOcrText = ocrText,
+                imagePath = imageFile.absolutePath,
+                imageSha256 = imageSha256,
+                analysisEngine = "${spec.id}-vision",
+                categoryRules = categoryRules
+            )
+        }
+
+        // Paso 1: OCR espacial + IA de texto (muy rápido)
+        val textJson = aiEngine.analyzeTextOnly(modelFile, spec, accelerator, ocrText)
+        val firstPass = ReceiptJsonParser.parse(
+            jsonText = textJson,
+            rawOcrText = ocrText,
+            imagePath = imageFile.absolutePath,
+            imageSha256 = imageSha256,
+            analysisEngine = "${spec.id}-texto",
+            categoryRules = categoryRules
+        )
+
+        // Paso 2 (Híbrido): si hay discrepancia aritmética o faltan artículos y el modelo soporta visión,
+        // escalar automáticamente a visión multimodal + OCR
+        if (mode == AnalysisMode.HYBRID_SMART && spec.supportsVision && firstPass.needsReview) {
+            return runCatching {
+                val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
+                val visionJson = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)
+                val secondPass = ReceiptJsonParser.parse(
+                    jsonText = visionJson,
+                    rawOcrText = ocrText,
+                    imagePath = imageFile.absolutePath,
+                    imageSha256 = imageSha256,
+                    analysisEngine = "${spec.id}-vision",
+                    categoryRules = categoryRules
+                )
+                if (!secondPass.needsReview ||
+                    kotlin.math.abs(secondPass.discrepancyAmount) < kotlin.math.abs(firstPass.discrepancyAmount)
+                ) {
+                    secondPass
+                } else {
+                    firstPass
+                }
+            }.getOrDefault(firstPass)
+        }
+
+        return firstPass
+    }
+
+    companion object {
+        fun computeSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}

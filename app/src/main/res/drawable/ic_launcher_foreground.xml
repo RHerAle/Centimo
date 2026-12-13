@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Receipt silhouette with zig-zag bottom edge -->
+    <path
+        android:fillColor="#FAF8F5"
+        android:pathData="M34,26 C34,23.8 35.8,22 38,22 L70,22 C72.2,22 74,23.8 74,26 L74,82 L68.5,77.5 L63,82 L57.5,77.5 L52,82 L46.5,77.5 L41,82 L34,77.5 Z" />
+    <!-- Header accent line -->
+    <path
+        android:fillColor="#D95D39"
+        android:pathData="M41,33 L67,33 L67,37 L41,37 Z" />
+    <!-- Item lines -->
+    <path
+        android:fillColor="#4A4E5A"
+        android:pathData="M41,44 L59,44 L59,47 L41,47 Z" />
+    <path
+        android:fillColor="#2D6A4F"
+        android:pathData="M62,44 L67,44 L67,47 L62,47 Z" />
+    <path
+        android:fillColor="#4A4E5A"
+        android:pathData="M41,52 L56,52 L56,55 L41,55 Z" />
+    <path
+        android:fillColor="#2D6A4F"
+        android:pathData="M61,52 L67,52 L67,55 L61,55 Z" />
+    <path
+        android:fillColor="#4A4E5A"
+        android:pathData="M41,60 L60,60 L60,63 L41,63 Z" />
+    <path
+        android:fillColor="#2D6A4F"
+        android:pathData="M62,60 L67,60 L67,63 L62,63 Z" />
+    <!-- Total highlight bar -->
+    <path
+        android:fillColor="#E9A825"
+        android:pathData="M41,69 L67,69 L67,72.5 L41,72.5 Z" />
+</vector>

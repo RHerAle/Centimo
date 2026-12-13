@@ -1,0 +1,26 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+.kotlin/
+*.hprof
+
+# IDE & local config
+.idea/
+*.iml
+.DS_Store
+local.properties
+
+# Keystores & signing secrets (NEVER commit)
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# Packaged binaries & personal receipt archives
+*.apk
+*.aab
+*.zip
+*.litertlm
+ParaApp-Facturas*
+captures/

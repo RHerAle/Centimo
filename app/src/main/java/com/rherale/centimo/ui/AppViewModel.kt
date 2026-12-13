@@ -1,0 +1,672 @@
+package com.rherale.centimo.ui
+
+import android.app.Application
+import android.content.Intent
+import android.content.IntentSender
+import android.net.Uri
+import androidx.core.net.toUri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.rherale.centimo.ai.LiteRtLmReceiptEngine
+import com.rherale.centimo.ai.MlKitOcrEngine
+import com.rherale.centimo.ai.ModelDownloadManager
+import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
+import com.rherale.centimo.data.AppSettings
+import com.rherale.centimo.data.ReceiptDatabase
+import com.rherale.centimo.data.ReceiptRepository
+import com.rherale.centimo.data.SettingsStore
+import com.rherale.centimo.data.ZipBatchImporter
+import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiModelCatalog
+import com.rherale.centimo.domain.AiModelSpec
+import com.rherale.centimo.domain.AnalysisMode
+import com.rherale.centimo.domain.BatchProgress
+import com.rherale.centimo.domain.CategoryRule
+import com.rherale.centimo.domain.DownloadState
+import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.domain.ReceiptItem
+import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.domain.SyncProgress
+import com.rherale.centimo.drive.DriveAuthOutcome
+import com.rherale.centimo.drive.GoogleDriveAuthManager
+import com.rherale.centimo.drive.GoogleDriveSyncManager
+import com.rherale.centimo.export.LocalShareExporter
+import com.rherale.centimo.update.AppUpdateManager
+import com.rherale.centimo.update.ReleaseInfo
+import com.rherale.centimo.update.UpdateCheckResult
+import com.rherale.centimo.update.UpdateUiState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = ReceiptDatabase(application)
+    private val repository = ReceiptRepository(db)
+    private val settingsStore = SettingsStore(application)
+    private val ocrEngine = MlKitOcrEngine()
+    private val aiEngine = LiteRtLmReceiptEngine(application)
+    val modelManager = ModelDownloadManager(application)
+    private val coordinator = ReceiptAnalysisCoordinator(application, ocrEngine, aiEngine, modelManager)
+    private val zipImporter = ZipBatchImporter(application, coordinator, repository)
+    private val shareExporter = LocalShareExporter(application)
+    private val driveAuth = GoogleDriveAuthManager(application)
+    private val driveSync = GoogleDriveSyncManager(repository, settingsStore, shareExporter)
+    private val updateManager = AppUpdateManager(application)
+
+    val receipts: StateFlow<List<Receipt>> = repository.receipts
+    val categoryRules: StateFlow<List<CategoryRule>> = repository.categoryRules
+    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AppSettings()
+    )
+    val downloadState: StateFlow<DownloadState> = modelManager.downloadState
+
+    private val _downloadedModelIds = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedModelIds: StateFlow<Set<String>> = _downloadedModelIds.asStateFlow()
+
+    private val _batchProgress = MutableStateFlow(BatchProgress())
+    val batchProgress: StateFlow<BatchProgress> = _batchProgress.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow(SyncProgress())
+    val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
+
+    private val _isAnalyzingSingle = MutableStateFlow(false)
+    val isAnalyzingSingle: StateFlow<Boolean> = _isAnalyzingSingle.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _shareIntentEvents = MutableSharedFlow<Intent>(extraBufferCapacity = 4)
+    val shareIntentEvents: SharedFlow<Intent> = _shareIntentEvents.asSharedFlow()
+
+    private val _navigateToReceiptEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val navigateToReceiptEvents: SharedFlow<Long> = _navigateToReceiptEvents.asSharedFlow()
+
+    private val _driveResolutionEvents = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
+    val driveResolutionEvents: SharedFlow<IntentSender> = _driveResolutionEvents.asSharedFlow()
+
+    private val _updateUiState = MutableStateFlow(UpdateUiState())
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+
+    private var otaDownloadJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.loadAll()
+            refreshDownloadedModels()
+        }
+    }
+
+    fun refreshDownloadedModels() {
+        _downloadedModelIds.value = AiModelCatalog.models
+            .filter { modelManager.isModelDownloaded(it) }
+            .map { it.id }
+            .toSet()
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun dismissBatchProgress() {
+        if (!_batchProgress.value.isRunning) {
+            _batchProgress.value = BatchProgress()
+        }
+    }
+
+    fun dismissSyncProgress() {
+        if (!_syncProgress.value.isSyncing) {
+            _syncProgress.value = SyncProgress()
+        }
+    }
+
+    fun scanSingleImageUri(uri: Uri) {
+        viewModelScope.launch {
+            _isAnalyzingSingle.value = true
+            try {
+                val (file, sha256) = coordinator.copyUriToManagedFile(uri)
+                if (repository.hasSha256(sha256)) {
+                    file.delete()
+                    _statusMessage.value = "Esta factura ya había sido importada anteriormente."
+                    return@launch
+                }
+                val s = settings.value
+                val receipt = coordinator.analyzeImageFile(
+                    imageFile = file,
+                    imageSha256 = sha256,
+                    activeModelId = s.activeModelId,
+                    analysisMode = s.analysisMode,
+                    accelerator = s.accelerator,
+                    categoryRules = categoryRules.value
+                )
+                val newId = repository.insertReceipt(receipt)
+                _statusMessage.value = "Factura guardada: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
+                _navigateToReceiptEvents.tryEmit(newId)
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error analizando imagen: ${t.message}"
+            } finally {
+                _isAnalyzingSingle.value = false
+            }
+        }
+    }
+
+    fun importMultipleImageUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            scanSingleImageUri(uris.first())
+            return
+        }
+        viewModelScope.launch {
+            val total = uris.size
+            var imported = 0
+            var skipped = 0
+            var review = 0
+            var failed = 0
+            val s = settings.value
+
+            uris.forEachIndexed { idx, uri ->
+                _batchProgress.value = BatchProgress(
+                    isRunning = true,
+                    title = "Analizando fotos (${idx + 1}/$total)",
+                    current = idx + 1,
+                    total = total,
+                    importedCount = imported,
+                    skippedDuplicates = skipped,
+                    reviewNeededCount = review,
+                    failedCount = failed,
+                    currentLabel = "Imagen ${idx + 1}"
+                )
+                try {
+                    val (file, sha256) = coordinator.copyUriToManagedFile(uri)
+                    if (repository.hasSha256(sha256)) {
+                        file.delete()
+                        skipped++
+                    } else {
+                        val receipt = coordinator.analyzeImageFile(
+                            imageFile = file,
+                            imageSha256 = sha256,
+                            activeModelId = s.activeModelId,
+                            analysisMode = s.analysisMode,
+                            accelerator = s.accelerator,
+                            categoryRules = categoryRules.value
+                        )
+                        repository.insertReceipt(receipt)
+                        imported++
+                        if (receipt.needsReview) review++
+                    }
+                } catch (_: Throwable) {
+                    failed++
+                }
+            }
+            _batchProgress.value = BatchProgress(
+                isRunning = false,
+                title = "Importación completada",
+                current = total,
+                total = total,
+                importedCount = imported,
+                skippedDuplicates = skipped,
+                reviewNeededCount = review,
+                failedCount = failed,
+                completedMessage = "$imported facturas añadidas, $skipped duplicadas, $review por revisar."
+            )
+        }
+    }
+
+    fun importZipUri(uri: Uri) {
+        viewModelScope.launch {
+            val s = settings.value
+            try {
+                zipImporter.importZip(
+                    zipUri = uri,
+                    activeModelId = s.activeModelId,
+                    analysisMode = s.analysisMode,
+                    accelerator = s.accelerator
+                ).collect { progress ->
+                    _batchProgress.value = progress
+                }
+            } catch (t: Throwable) {
+                _batchProgress.value = BatchProgress(
+                    isRunning = false,
+                    title = "Error al abrir .zip",
+                    completedMessage = t.message ?: "No se pudo leer el archivo .zip"
+                )
+            }
+        }
+    }
+
+    fun createManualReceipt() {
+        viewModelScope.launch {
+            val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val manual = Receipt(
+                merchantName = "Nuevo comercio",
+                storeBranch = "",
+                storeAddress = "",
+                city = "Valencia",
+                receiptType = ReceiptType.SUPERMERCADO,
+                dateIso = today,
+                timeStr = "",
+                paymentMethod = "Tarjeta",
+                total = 0.0,
+                analysisEngine = "manual",
+                needsReview = true,
+                items = listOf(
+                    ReceiptItem(
+                        rawName = "Producto 1",
+                        normalizedName = "Producto 1",
+                        category = ExpenseCategory.DESPENSA_PASTA,
+                        quantity = 1.0,
+                        unit = "ud",
+                        unitPrice = 0.0,
+                        totalPrice = 0.0
+                    )
+                )
+            )
+            val id = repository.insertReceipt(manual)
+            _navigateToReceiptEvents.tryEmit(id)
+        }
+    }
+
+    fun updateReceipt(receipt: Receipt) {
+        viewModelScope.launch {
+            repository.updateReceipt(receipt)
+            _statusMessage.value = "Cambios guardados"
+        }
+    }
+
+    fun deleteReceipt(receipt: Receipt) {
+        viewModelScope.launch {
+            repository.deleteReceipt(receipt)
+            _statusMessage.value = "Factura eliminada"
+        }
+    }
+
+    fun updateItemCategory(
+        receipt: Receipt,
+        itemIndex: Int,
+        newCategory: ExpenseCategory,
+        rememberRule: Boolean
+    ) {
+        viewModelScope.launch {
+            val updatedItems = receipt.items.toMutableList()
+            val item = updatedItems.getOrNull(itemIndex) ?: return@launch
+            updatedItems[itemIndex] = item.copy(
+                category = newCategory,
+                subcategory = newCategory.defaultSubcategory
+            )
+            repository.updateReceipt(receipt.copy(items = updatedItems))
+            if (rememberRule) {
+                repository.saveCategoryOverride(
+                    pattern = item.normalizedName.ifBlank { item.rawName },
+                    category = newCategory,
+                    subcategory = newCategory.defaultSubcategory,
+                    applyToExisting = true
+                )
+                _statusMessage.value = "Regla aprendida: «${item.normalizedName}» → ${newCategory.displayName}"
+            }
+        }
+    }
+
+    fun reanalyzeReceipt(receipt: Receipt, forceMode: AnalysisMode) {
+        viewModelScope.launch {
+            val imgFile = File(receipt.imagePath)
+            if (!imgFile.exists()) {
+                _statusMessage.value = "No se encontró la imagen original para re-analizar."
+                return@launch
+            }
+            _isAnalyzingSingle.value = true
+            try {
+                val s = settings.value
+                val analyzed = coordinator.analyzeImageFile(
+                    imageFile = imgFile,
+                    imageSha256 = receipt.imageSha256,
+                    activeModelId = s.activeModelId,
+                    analysisMode = s.analysisMode,
+                    accelerator = s.accelerator,
+                    categoryRules = categoryRules.value,
+                    forceMode = forceMode,
+                    cachedOcrText = receipt.rawOcrText
+                )
+                val merged = analyzed.copy(
+                    id = receipt.id,
+                    drivePhotoFileId = receipt.drivePhotoFileId,
+                    drivePhotoLink = receipt.drivePhotoLink,
+                    createdAt = receipt.createdAt
+                )
+                repository.updateReceipt(merged)
+                _statusMessage.value = "Re-analizada con ${merged.analysisEngine} (${merged.items.size} artículos)"
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error en re-análisis: ${t.message}"
+            } finally {
+                _isAnalyzingSingle.value = false
+            }
+        }
+    }
+
+    fun reanalyzeAllWithActiveAi() {
+        val s = settings.value
+        val spec = AiModelCatalog.byId(s.activeModelId)
+        if (modelManager.downloadedFileFor(spec.id) == null) {
+            _statusMessage.value = "Descarga primero ${spec.displayName} en Hugging Face para re-analizar con IA."
+            return
+        }
+        val list = receipts.value
+        if (list.isEmpty()) {
+            _statusMessage.value = "No hay facturas guardadas todavía."
+            return
+        }
+
+        viewModelScope.launch {
+            val total = list.size
+            var updated = 0
+            var review = 0
+            var failed = 0
+            list.forEachIndexed { idx, r ->
+                _batchProgress.value = BatchProgress(
+                    isRunning = true,
+                    title = "Re-analizando con ${spec.displayName}",
+                    current = idx + 1,
+                    total = total,
+                    importedCount = updated,
+                    reviewNeededCount = review,
+                    failedCount = failed,
+                    currentLabel = "${r.merchantName} · ${r.dateIso}"
+                )
+                try {
+                    val imgFile = File(r.imagePath)
+                    if (imgFile.exists()) {
+                        val analyzed = coordinator.analyzeImageFile(
+                            imageFile = imgFile,
+                            imageSha256 = r.imageSha256,
+                            activeModelId = s.activeModelId,
+                            analysisMode = s.analysisMode,
+                            accelerator = s.accelerator,
+                            categoryRules = categoryRules.value,
+                            cachedOcrText = r.rawOcrText
+                        )
+                        val merged = analyzed.copy(
+                            id = r.id,
+                            drivePhotoFileId = r.drivePhotoFileId,
+                            drivePhotoLink = r.drivePhotoLink,
+                            createdAt = r.createdAt
+                        )
+                        repository.updateReceipt(merged)
+                        updated++
+                        if (merged.needsReview) review++
+                    } else {
+                        failed++
+                    }
+                } catch (_: Throwable) {
+                    failed++
+                }
+            }
+            _batchProgress.value = BatchProgress(
+                isRunning = false,
+                title = "Re-análisis completado",
+                current = total,
+                total = total,
+                importedCount = updated,
+                reviewNeededCount = review,
+                failedCount = failed,
+                completedMessage = "$updated facturas actualizadas con ${spec.displayName} ($review para revisar)."
+            )
+        }
+    }
+
+    fun downloadModel(spec: AiModelSpec) {
+        viewModelScope.launch {
+            val result = modelManager.downloadModel(spec)
+            refreshDownloadedModels()
+            result.onSuccess {
+                settingsStore.setActiveModelId(spec.id)
+                _statusMessage.value = "${spec.displayName} descargado y activado."
+            }.onFailure { err ->
+                if (err.message?.contains("cancelada", ignoreCase = true) != true) {
+                    _statusMessage.value = "Error descargando modelo: ${err.message}"
+                }
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
+        modelManager.cancelDownload()
+    }
+
+    fun deleteModel(spec: AiModelSpec) {
+        viewModelScope.launch {
+            if (settings.value.activeModelId == spec.id) {
+                aiEngine.release()
+            }
+            modelManager.deleteModel(spec)
+            refreshDownloadedModels()
+            _statusMessage.value = "Modelo ${spec.displayName} eliminado del almacenamiento."
+        }
+    }
+
+    fun importLocalModel(uri: Uri, targetSpec: AiModelSpec) {
+        viewModelScope.launch {
+            _statusMessage.value = "Importando ${targetSpec.fileName}..."
+            val res = modelManager.importLocalModel(uri, targetSpec)
+            refreshDownloadedModels()
+            res.onSuccess {
+                settingsStore.setActiveModelId(targetSpec.id)
+                _statusMessage.value = "${targetSpec.displayName} importado y activado."
+            }.onFailure {
+                _statusMessage.value = "Error importando modelo: ${it.message}"
+            }
+        }
+    }
+
+    fun setActiveModel(modelId: String) {
+        viewModelScope.launch {
+            aiEngine.release()
+            settingsStore.setActiveModelId(modelId)
+        }
+    }
+
+    fun setAnalysisMode(mode: AnalysisMode) {
+        viewModelScope.launch { settingsStore.setAnalysisMode(mode) }
+    }
+
+    fun setAccelerator(pref: AcceleratorPreference) {
+        viewModelScope.launch {
+            aiEngine.release()
+            settingsStore.setAccelerator(pref)
+        }
+    }
+
+    fun exportAndShareExcel() {
+        viewModelScope.launch {
+            try {
+                val file = shareExporter.generateExcelFile(receipts.value)
+                val intent = shareExporter.buildShareFileIntent(
+                    file = file,
+                    mimeType = LocalShareExporter.MIME_XLSX,
+                    chooserTitle = "Guardar o compartir Excel de gastos"
+                )
+                _shareIntentEvents.tryEmit(intent)
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error generando Excel: ${t.message}"
+            }
+        }
+    }
+
+    fun exportExcelToUri(destinationUri: Uri) {
+        viewModelScope.launch {
+            try {
+                shareExporter.writeExcelToUri(receipts.value, destinationUri)
+                _statusMessage.value = "Excel guardado correctamente."
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error guardando Excel: ${t.message}"
+            }
+        }
+    }
+
+    fun exportAndShareBackupZip() {
+        viewModelScope.launch {
+            try {
+                val zipFile = shareExporter.generateBackupZip(receipts.value)
+                val intent = shareExporter.buildShareFileIntent(
+                    file = zipFile,
+                    mimeType = LocalShareExporter.MIME_ZIP,
+                    chooserTitle = "Guardar copia completa en Drive"
+                )
+                _shareIntentEvents.tryEmit(intent)
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error creando copia .zip: ${t.message}"
+            }
+        }
+    }
+
+    fun connectAndSyncDrive() {
+        viewModelScope.launch {
+            _syncProgress.value = SyncProgress(isSyncing = true, stepLabel = "Conectando con Google Drive...")
+            when (val outcome = driveAuth.authorizeDrive()) {
+                is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
+                is DriveAuthOutcome.NeedsResolution -> {
+                    _syncProgress.value = SyncProgress()
+                    _driveResolutionEvents.tryEmit(outcome.intentSender)
+                }
+                is DriveAuthOutcome.Failed -> {
+                    _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
+                }
+            }
+        }
+    }
+
+    fun handleDriveResolutionResult(resultCode: Int, data: Intent?) {
+        viewModelScope.launch {
+            when (val outcome = driveAuth.handleAuthorizationResultIntent(resultCode, data)) {
+                is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
+                is DriveAuthOutcome.NeedsResolution -> _driveResolutionEvents.tryEmit(outcome.intentSender)
+                is DriveAuthOutcome.Failed -> _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
+            }
+        }
+    }
+
+    fun disconnectDrive() {
+        viewModelScope.launch {
+            settingsStore.clearDriveConnection()
+            _statusMessage.value = "Sesión de Drive desconectada en la app."
+        }
+    }
+
+    private suspend fun runDriveSync(accessToken: String) {
+        driveSync.syncAll(accessToken).collect { progress ->
+            _syncProgress.value = progress
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_updateUiState.value.isChecking || _updateUiState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateUiState.value = _updateUiState.value.copy(isChecking = true)
+            when (val res = updateManager.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateUiState.value = _updateUiState.value.copy(
+                        isChecking = false,
+                        availableRelease = res.release
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateUiState.value = _updateUiState.value.copy(isChecking = false)
+                    if (manual) {
+                        _statusMessage.value = "Céntimo ya está actualizado (v${updateManager.getCurrentVersionName()})."
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateUiState.value = _updateUiState.value.copy(isChecking = false)
+                    if (manual) {
+                        _statusMessage.value = "No se pudo comprobar actualizaciones: ${res.message}"
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateUiState.value.isDownloading) return
+        _updateUiState.value = _updateUiState.value.copy(
+            availableRelease = null,
+            needsInstallPermission = false
+        )
+    }
+
+    fun dismissInstallPermissionPrompt() {
+        _updateUiState.value = _updateUiState.value.copy(needsInstallPermission = false)
+    }
+
+    fun startOtaDownload(release: ReleaseInfo) {
+        if (_updateUiState.value.isDownloading) return
+        otaDownloadJob = viewModelScope.launch {
+            _updateUiState.value = _updateUiState.value.copy(
+                isDownloading = true,
+                downloadPercent = 0
+            )
+            try {
+                val apkFile = updateManager.downloadApk(release) { pct ->
+                    _updateUiState.value = _updateUiState.value.copy(downloadPercent = pct)
+                }
+                val ctx = getApplication<Application>()
+                if (updateManager.canInstallPackages(ctx)) {
+                    _updateUiState.value = UpdateUiState(downloadedApkFile = apkFile)
+                    _shareIntentEvents.tryEmit(updateManager.buildInstallApkIntent(ctx, apkFile))
+                } else {
+                    _updateUiState.value = UpdateUiState(
+                        needsInstallPermission = true,
+                        downloadedApkFile = apkFile
+                    )
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _updateUiState.value = UpdateUiState()
+                _statusMessage.value = "Descarga de actualización cancelada."
+            } catch (t: Throwable) {
+                _updateUiState.value = UpdateUiState()
+                _statusMessage.value = "Error descargando actualización: ${t.message}"
+            }
+        }
+    }
+
+    fun cancelOtaDownload() {
+        otaDownloadJob?.cancel()
+        otaDownloadJob = null
+    }
+
+    fun openInstallPermissionSettings() {
+        val ctx = getApplication<Application>()
+        _shareIntentEvents.tryEmit(updateManager.buildInstallPermissionIntent(ctx))
+    }
+
+    fun retryInstallDownloadedApk() {
+        val ctx = getApplication<Application>()
+        val apk = _updateUiState.value.downloadedApkFile ?: return
+        if (updateManager.canInstallPackages(ctx) && apk.exists()) {
+            _updateUiState.value = _updateUiState.value.copy(needsInstallPermission = false)
+            _shareIntentEvents.tryEmit(updateManager.buildInstallApkIntent(ctx, apk))
+        }
+    }
+
+    fun openGitHubReleases() {
+        val intent = Intent(Intent.ACTION_VIEW, AppUpdateManager.RELEASES_WEB_URL.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        _shareIntentEvents.tryEmit(intent)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        viewModelScope.launch { aiEngine.release() }
+    }
+}

@@ -20,7 +20,8 @@ class ReceiptAnalysisCoordinator(
     private val context: Context,
     private val ocrEngine: MlKitOcrEngine,
     private val aiEngine: LiteRtLmReceiptEngine,
-    private val modelManager: ModelDownloadManager
+    private val modelManager: ModelDownloadManager,
+    private val paddleOcrEngine: PaddleOcrEngine? = null
 ) {
 
     private val receiptsDir = File(context.filesDir, "receipts").apply { mkdirs() }
@@ -68,35 +69,88 @@ class ReceiptAnalysisCoordinator(
         cachedOcrText: String? = null,
         bypassFastPath: Boolean = false,
         allowVisionEscalation: Boolean = true,
-        skipLlm: Boolean = false
+        skipLlm: Boolean = false,
+        enablePaddleOcrFallback: Boolean = true
     ): Receipt {
         lastAiFailureReason = null
-        val ocrText = cachedOcrText?.takeIf { it.isNotBlank() }
+        // Capa 1: ML Kit OCR espacial (~0,2 s)
+        val mlKitText = cachedOcrText?.takeIf { it.isNotBlank() }
             ?: ocrEngine.recognizeFile(imageFile)
 
-        val deterministic = SpanishDeterministicParser.parse(
-            rawOcrText = ocrText,
+        val mlKitDeterministic = SpanishDeterministicParser.parse(
+            rawOcrText = mlKitText,
             imagePath = imageFile.absolutePath,
             imageSha256 = imageSha256,
             categoryRules = categoryRules
         )
 
+        // Capa 2: PaddleOCR (PP-OCRv4 Det + PP-OCRv5 Latin Rec) integrado en el APK.
+        // Solo se dispara si Capa 1 deja descuadre, pocos artículos o texto vacío.
+        var bestOcrText = mlKitText
+        var deterministic = mlKitDeterministic
+        var usedPaddleOcr = false
+
+        val paddle = paddleOcrEngine
+        val shouldRunPaddle = enablePaddleOcrFallback &&
+            cachedOcrText.isNullOrBlank() &&
+            paddle != null &&
+            paddle.isBundledAvailable &&
+            (mlKitDeterministic.needsReview || mlKitText.isBlank())
+
+        if (shouldRunPaddle && paddle != null) {
+            val paddleText = try {
+                paddle.recognizeFile(imageFile)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                ""
+            }
+            if (paddleText.isNotBlank()) {
+                val paddleDeterministic = SpanishDeterministicParser.parse(
+                    rawOcrText = paddleText,
+                    imagePath = imageFile.absolutePath,
+                    imageSha256 = imageSha256,
+                    categoryRules = categoryRules
+                )
+                if (isSecondaryOcrBetter(mlKitDeterministic, paddleDeterministic)) {
+                    bestOcrText = paddleText
+                    deterministic = paddleDeterministic
+                    usedPaddleOcr = true
+                }
+            }
+        }
+
+        val ocrText = bestOcrText
+
         if (skipLlm) {
-            lastRunEngineLabel = if (!deterministic.needsReview) "OCR rápido verificado" else "OCR rápido"
+            lastRunEngineLabel = when {
+                usedPaddleOcr && !deterministic.needsReview -> "PaddleOCR v5 verificado"
+                usedPaddleOcr -> "PaddleOCR v5"
+                !deterministic.needsReview -> "OCR rápido verificado"
+                else -> "OCR rápido"
+            }
             return deterministic.copy(
-                analysisEngine = if (!deterministic.needsReview) "ocr-verificado" else "ocr-heuristico"
+                analysisEngine = when {
+                    usedPaddleOcr && !deterministic.needsReview -> "paddleocr-verificado"
+                    usedPaddleOcr -> "paddleocr-heuristico"
+                    !deterministic.needsReview -> "ocr-verificado"
+                    else -> "ocr-heuristico"
+                }
             )
         }
 
         val effectiveMode = forceMode ?: analysisMode
         if (shouldUseDeterministicFastPath(deterministic, effectiveMode, forceMode, bypassFastPath)) {
-            lastRunEngineLabel = "OCR rápido verificado"
-            return deterministic.copy(analysisEngine = "ocr-verificado")
+            lastRunEngineLabel = if (usedPaddleOcr) "PaddleOCR v5 verificado" else "OCR rápido verificado"
+            return deterministic.copy(
+                analysisEngine = if (usedPaddleOcr) "paddleocr-verificado" else "ocr-verificado"
+            )
         }
 
         val spec: AiModelSpec = AiModelCatalog.byId(activeModelId)
         val modelFile = modelManager.downloadedFileFor(spec.id)
 
+        // Capa 3 (Texto) y Capa 4 (Visión si allowVisionEscalation = true): IA local LiteRT-LM
         if (modelFile != null && ocrText.isNotBlank()) {
             try {
                 val aiReceipt = runOnDeviceModel(
@@ -113,7 +167,9 @@ class ReceiptAnalysisCoordinator(
                 lastRunEngineLabel = aiEngine.activeBackendLabel
                 if (aiReceipt != null) {
                     if (aiReceipt.needsReview && !deterministic.needsReview && !bypassFastPath && forceMode == null) {
-                        return deterministic.copy(analysisEngine = "ocr-verificado")
+                        return deterministic.copy(
+                            analysisEngine = if (usedPaddleOcr) "paddleocr-verificado" else "ocr-verificado"
+                        )
                     }
                     return aiReceipt
                 } else {
@@ -127,12 +183,17 @@ class ReceiptAnalysisCoordinator(
         }
 
         val failReason = lastAiFailureReason
+        val baseOcrTag = if (usedPaddleOcr) "PaddleOCR v5" else "OCR heurístico"
         lastRunEngineLabel = if (failReason != null) {
-            "OCR (IA falló: ${failReason.take(36)})"
+            "$baseOcrTag (IA falló: ${failReason.take(36)})"
         } else {
-            "OCR heurístico"
+            baseOcrTag
         }
-        return deterministic
+        return if (usedPaddleOcr) {
+            deterministic.copy(analysisEngine = "paddleocr-heuristico")
+        } else {
+            deterministic
+        }
     }
 
     private suspend fun runOnDeviceModel(
@@ -204,6 +265,21 @@ class ReceiptAnalysisCoordinator(
          * ya cuadra aritméticamente el ticket al céntimo, reconoce el comercio/fecha y clasifica
          * prácticamente todos los artículos, evita la inferencia LLM (~15-60 s/ticket).
          */
+        /**
+         * Decide si el resultado de Capa 2 (PaddleOCR v5) mejora el de Capa 1 (ML Kit).
+         */
+        fun isSecondaryOcrBetter(primary: Receipt, secondary: Receipt): Boolean {
+            if (secondary.items.isEmpty() && primary.items.isNotEmpty()) return false
+            if (!secondary.needsReview && primary.needsReview) return true
+            if (secondary.needsReview && !primary.needsReview) return false
+            if (primary.items.isEmpty() && secondary.items.isNotEmpty()) return true
+            val pDisc = kotlin.math.abs(primary.discrepancyAmount)
+            val sDisc = kotlin.math.abs(secondary.discrepancyAmount)
+            if (secondary.total > 0.0 && primary.total <= 0.0) return true
+            if (sDisc + 0.02 < pDisc && secondary.items.size >= primary.items.size) return true
+            return secondary.items.size > primary.items.size && sDisc <= pDisc + 0.05
+        }
+
         fun shouldUseDeterministicFastPath(
             deterministic: Receipt,
             effectiveMode: AnalysisMode,

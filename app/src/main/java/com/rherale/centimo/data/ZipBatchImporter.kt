@@ -38,7 +38,8 @@ class ZipBatchImporter(
         activeModelId: String,
         analysisMode: AnalysisMode,
         accelerator: AcceleratorPreference,
-        skipLlmFlag: AtomicBoolean = AtomicBoolean(false)
+        skipLlmFlag: AtomicBoolean = AtomicBoolean(false),
+        enablePaddleOcrFallback: Boolean = true
     ): Flow<BatchProgress> = flow {
         emit(
             BatchProgress(
@@ -208,13 +209,14 @@ class ZipBatchImporter(
                     accelerator = accelerator,
                     categoryRules = rules,
                     allowVisionEscalation = false,
-                    skipLlm = skipLlmFlag.get()
+                    skipLlm = skipLlmFlag.get(),
+                    enablePaddleOcrFallback = enablePaddleOcrFallback
                 )
                 val sec = (System.currentTimeMillis() - t0) / 1000.0
                 val aiFailure = coordinator.lastAiFailureReason
                 val llmTooSlow = !skipLlmFlag.get() && sec > BATCH_LLM_MAX_SECONDS &&
-                    coordinator.lastRunEngineLabel != "OCR rápido verificado" &&
-                    coordinator.lastRunEngineLabel != "OCR rápido"
+                    !coordinator.lastRunEngineLabel.startsWith("OCR") &&
+                    !coordinator.lastRunEngineLabel.startsWith("PaddleOCR")
                 lastEngineStatus = if (!skipLlmFlag.get() && (aiFailure != null || llmTooSlow)) {
                     skipLlmFlag.set(true)
                     val pauseReason = aiFailure?.take(32)

@@ -36,7 +36,8 @@ data class AppSettings(
     val driveAccountEmail: String = "",
     val nutritionLookupEnabled: Boolean = true,
     val excludeSharedReceiptsInDiet: Boolean = true,
-    val autoFreeSyncedPhotos: Boolean = false
+    val autoFreeSyncedPhotos: Boolean = false,
+    val paddleOcrEnabled: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -58,6 +59,7 @@ class SettingsStore(private val context: Context) {
         val NUTRITION_LOOKUP_ENABLED = booleanPreferencesKey("nutrition_lookup_enabled")
         val EXCLUDE_SHARED_DIET = booleanPreferencesKey("exclude_shared_diet")
         val AUTO_FREE_SYNCED_PHOTOS = booleanPreferencesKey("auto_free_synced_photos")
+        val PADDLE_OCR_ENABLED = booleanPreferencesKey("paddle_ocr_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -80,7 +82,8 @@ class SettingsStore(private val context: Context) {
             driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL] ?: "",
             nutritionLookupEnabled = prefs[Keys.NUTRITION_LOOKUP_ENABLED] ?: true,
             excludeSharedReceiptsInDiet = prefs[Keys.EXCLUDE_SHARED_DIET] ?: true,
-            autoFreeSyncedPhotos = prefs[Keys.AUTO_FREE_SYNCED_PHOTOS] ?: false
+            autoFreeSyncedPhotos = prefs[Keys.AUTO_FREE_SYNCED_PHOTOS] ?: false,
+            paddleOcrEnabled = prefs[Keys.PADDLE_OCR_ENABLED] ?: true
         )
     }
 
@@ -114,6 +117,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoFreeSyncedPhotos(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_FREE_SYNCED_PHOTOS] = enabled }
+    }
+
+    suspend fun setPaddleOcrEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PADDLE_OCR_ENABLED] = enabled }
     }
 
     suspend fun setDriveBridgeConfig(url: String, token: String) {

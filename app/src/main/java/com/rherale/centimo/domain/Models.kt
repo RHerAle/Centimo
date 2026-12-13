@@ -158,13 +158,14 @@ data class CategoryRule(
     val normalizedPattern: String,
     val category: ExpenseCategory,
     val subcategory: String = category.defaultSubcategory,
+    val displayName: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )
 
 enum class AnalysisMode(val displayName: String, val description: String) {
     HYBRID_SMART(
-        "Híbrido Inteligente (Recomendado)",
-        "Vía rápida OCR si cuadra al céntimo; escala automáticamente a IA Texto y Visión si hay dudas o descuadre"
+        "Híbrido en Cascada (Recomendado)",
+        "Capa 1 ML Kit (~0,2s) → Capa 2 PaddleOCR v5 integrado si hay dudas → Capa 3/4 IA local si hace falta"
     ),
     OCR_PLUS_LLM_TEXT(
         "OCR + IA Texto (Más rápido)",

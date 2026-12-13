@@ -40,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -109,6 +110,7 @@ fun ReceiptDetailScreen(
     onBack: () -> Unit,
     onUpdateReceipt: (Receipt) -> Unit,
     onUpdateItemCategory: (Receipt, Int, ExpenseCategory, Boolean) -> Unit,
+    onSavePersonalRule: (String, String, ExpenseCategory) -> Unit = { _, _, _ -> },
     onReanalyze: (Receipt, AnalysisMode) -> Unit,
     onDeleteReceipt: (Receipt) -> Unit
 ) {
@@ -539,7 +541,7 @@ fun ReceiptDetailScreen(
         EditReceiptItemDialog(
             item = existing,
             onDismiss = { editingItemIdx = -2 },
-            onSave = { saved ->
+            onSave = { saved, rememberInDictionary ->
                 val list = receipt.items.toMutableList()
                 if (editingItemIdx == -1) {
                     list.add(saved)
@@ -547,6 +549,10 @@ fun ReceiptDetailScreen(
                     list[editingItemIdx] = saved
                 }
                 onUpdateReceipt(receipt.copy(items = list))
+                if (rememberInDictionary && existing != null) {
+                    val key = existing.rawName.ifBlank { existing.normalizedName }
+                    onSavePersonalRule(key, saved.normalizedName, saved.category)
+                }
                 editingItemIdx = -2
             },
             onDelete = existing?.let {
@@ -740,7 +746,7 @@ private fun EditReceiptHeaderDialog(
 private fun EditReceiptItemDialog(
     item: ReceiptItem?,
     onDismiss: () -> Unit,
-    onSave: (ReceiptItem) -> Unit,
+    onSave: (ReceiptItem, Boolean) -> Unit,
     onDelete: (() -> Unit)?
 ) {
     var name by remember { mutableStateOf(item?.normalizedName ?: "") }
@@ -748,6 +754,7 @@ private fun EditReceiptItemDialog(
     var unit by remember { mutableStateOf(item?.unit ?: "ud") }
     var totalStr by remember { mutableStateOf((item?.totalPrice ?: 0.0).toString()) }
     var category by remember { mutableStateOf(item?.category ?: ExpenseCategory.DESPENSA_PASTA) }
+    var rememberInDictionary by remember { mutableStateOf(item != null) }
     var showCatList by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -782,13 +789,31 @@ private fun EditReceiptItemDialog(
                     )
                 }
                 CategoryPill(category = category, onClick = { showCatList = true })
+                if (item != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { rememberInDictionary = !rememberInDictionary },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = rememberInDictionary,
+                            onCheckedChange = { rememberInDictionary = it }
+                        )
+                        Text(
+                            "Recordar nombre y categoría en mi diccionario",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(onClick = {
-                val qty = SpanishDeterministicParser.parseSpanishDecimal(qtyStr) ?: 1.0
+                val qty = (SpanishDeterministicParser.parseSpanishDecimal(qtyStr) ?: 1.0).coerceAtLeast(0.001)
                 val total = SpanishDeterministicParser.parseSpanishDecimal(totalStr) ?: 0.0
                 val cleanName = name.trim().ifBlank { "Producto" }
+                val safeUnitPrice = SpanishDeterministicParser.sanitizeUnitPrice(qty, item?.unitPrice, total)
                 onSave(
                     (item ?: ReceiptItem(
                         rawName = cleanName,
@@ -800,10 +825,12 @@ private fun EditReceiptItemDialog(
                         rawName = item?.rawName ?: cleanName,
                         quantity = qty,
                         unit = unit.trim().ifBlank { "ud" },
+                        unitPrice = safeUnitPrice,
                         totalPrice = total,
                         category = category,
                         subcategory = category.defaultSubcategory
-                    )
+                    ),
+                    rememberInDictionary
                 )
             }) { Text("Guardar") }
         },

@@ -9,6 +9,7 @@ lifecycle = "2.9.4"
 litertlm = "0.20.1"
 mlkitText = "16.0.1"
 mlkitDocScanner = "16.0.0"
+onnxruntime = "1.32.0"
 playServicesAuth = "21.6.0"
 playServicesCodeScanner = "16.1.0"
 osmdroid = "6.1.20"
@@ -44,6 +45,7 @@ androidx-datastore-preferences = { group = "androidx.datastore", name = "datasto
 litertlm-android = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitText" }
 mlkit-document-scanner = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version.ref = "mlkitDocScanner" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }
 osmdroid-android = { group = "org.osmdroid", name = "osmdroid-android", version.ref = "osmdroid" }

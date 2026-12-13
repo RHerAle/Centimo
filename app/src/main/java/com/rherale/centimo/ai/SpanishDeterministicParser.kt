@@ -49,7 +49,9 @@ object SpanishDeterministicParser {
         Regex("""\bBURGER M\. LA PICAN\b""", RegexOption.IGNORE_CASE) to "Hamburguesa La Picante",
         Regex("""\bPAPEL HIGIÉNICO 4 CA\b""", RegexOption.IGNORE_CASE) to "Papel higiénico 4 capas",
         Regex("""\bPRE SIN CAS\.?\s*PIEL\b""", RegexOption.IGNORE_CASE) to "Preparado sin cáscara ni piel",
-        Regex("""\bBOLSA COMPRA RECICL\b""", RegexOption.IGNORE_CASE) to "Bolsa de compra reciclada"
+        Regex("""\bBOLSA COMPRA RECICL\b""", RegexOption.IGNORE_CASE) to "Bolsa de compra reciclada",
+        Regex("""\bFUET\s+ESPETEC(?:\s+EXTRA)?[a-zA-Z]?\b""", RegexOption.IGNORE_CASE) to "Fuet espetec extra",
+        Regex("""^PLUMA$""", RegexOption.IGNORE_CASE) to "Pluma ibérica de cerdo"
     )
 
     private val nonItemLineKeywords = listOf(
@@ -451,19 +453,67 @@ object SpanishDeterministicParser {
         categoryRules: List<CategoryRule>,
         receiptType: ReceiptType = ReceiptType.SUPERMERCADO
     ): ReceiptItem {
-        val normalized = normalizeProductName(rawName)
-        val (category, subcategory) = categorizeProduct(rawName, normalized, totalPrice, categoryRules, receiptType)
+        val baseNormalized = normalizeProductName(rawName)
+        val matchedRule = findMatchingRule(rawName, baseNormalized, categoryRules)
+        val finalNormalized = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: baseNormalized
+        val (category, subcategory) = if (matchedRule != null) {
+            matchedRule.category to matchedRule.subcategory
+        } else {
+            categorizeProduct(rawName, finalNormalized, totalPrice, categoryRules, receiptType)
+        }
+        val safeQty = if (quantity <= 0.0) 1.0 else quantity
+        val safeTotal = round2(totalPrice)
+        val safeUnitPrice = sanitizeUnitPrice(safeQty, unitPrice, safeTotal)
         return ReceiptItem(
             rawName = rawName.trim(),
-            normalizedName = normalized,
+            normalizedName = finalNormalized,
             category = category,
             subcategory = subcategory,
-            quantity = quantity,
+            quantity = safeQty,
             unit = unit,
-            unitPrice = unitPrice,
+            unitPrice = safeUnitPrice,
             discount = discount,
-            totalPrice = totalPrice
+            totalPrice = safeTotal
         )
+    }
+
+    fun findMatchingRule(
+        rawName: String,
+        normalizedName: String,
+        categoryRules: List<CategoryRule>
+    ): CategoryRule? {
+        val normUpper = normalizedName.trim().uppercase()
+        val rawUpper = rawName.trim().uppercase()
+        return categoryRules.firstOrNull { rule ->
+            val p = rule.normalizedPattern.trim().uppercase()
+            p.isNotEmpty() && (
+                p == normUpper ||
+                    p == rawUpper ||
+                    (p.length >= 4 && (normUpper.contains(p) || rawUpper.contains(p)))
+                )
+        }
+    }
+
+    /**
+     * Corrige incoherencias habituales del OCR cuando el precio de una línea adyacente se cuela
+     * como unitPrice (por ejemplo: 1 PLUMA · total 4,40 € con unitPrice 3,95 €/ud).
+     */
+    fun sanitizeUnitPrice(quantity: Double, unitPrice: Double?, totalPrice: Double): Double? {
+        if (totalPrice <= 0.0) return unitPrice
+        val safeQty = if (quantity <= 0.0) 1.0 else quantity
+        if (abs(safeQty - 1.0) < 0.005) {
+            return round2(totalPrice)
+        }
+        if (unitPrice == null || unitPrice <= 0.0) {
+            return round2(totalPrice / safeQty)
+        }
+        val expectedTotal = safeQty * unitPrice
+        val tolerance = maxOf(0.15, totalPrice * 0.15)
+        return if (abs(expectedTotal - totalPrice) > tolerance) {
+            round2(totalPrice / safeQty)
+        } else {
+            unitPrice
+        }
     }
 
     fun normalizeProductName(rawName: String): String {
@@ -493,10 +543,9 @@ object SpanishDeterministicParser {
         val rawUpper = rawName.uppercase()
 
         // 1) User learned overrides always take top priority
-        categoryRules.firstOrNull { rule ->
-            val p = rule.normalizedPattern.trim().uppercase()
-            p.isNotEmpty() && (p == normUpper || p == rawUpper || normUpper.contains(p) || rawUpper.contains(p))
-        }?.let { return it.category to it.subcategory }
+        findMatchingRule(rawName, normalizedName, categoryRules)?.let {
+            return it.category to it.subcategory
+        }
 
         if (totalPrice < 0.0 || "PROMO" in rawUpper || "DTO" in rawUpper || "DESCUENTO" in rawUpper) {
             return ExpenseCategory.DESCUENTOS_PROMOS to "Descuentos"
@@ -516,7 +565,7 @@ object SpanishDeterministicParser {
                 ExpenseCategory.FARMACIA_SALUD to "Farmacia"
 
             // Restauración / Bares (cuando el comercio es bar/restaurante o son conceptos hosteleros claros)
-            receiptType == ReceiptType.RESTAURANTE_BAR || anyIn(haystack, "MENU DEL DIA", "MENÚ DEL DÍA", "CAÑA", "TERCIO", "DOBLE", "CORTADO", "CARAJILLO", "BOCATA", "TAPA ", "TAPAS", "RACION", "RACIÓN", "BRASA", "PAELLA", "PROPINA", "CUBIERTO") ->
+            receiptType == ReceiptType.RESTAURANTE_BAR || anyIn(haystack, "MENU DEL DIA", "MENÚ DEL DÍA", "CAÑA", "TERCIO", "DOBLE", "CORTADO", "CARAJILLO", "BOCATA", "TAPA ", "TAPAS", "RACION", "RACIÓN", "A LA BRASA", " BRASA", "PAELLA", "PROPINA", "CUBIERTO") ->
                 ExpenseCategory.RESTAURACION_BARES to "Restauración"
 
             // Higiene Personal
@@ -546,11 +595,19 @@ object SpanishDeterministicParser {
                 "COCA", "FANTA", "ZUMO", "CAFE", "CAFÉ", "LECHE VEGETAL", "BEBIDA", "TE ") ->
                 ExpenseCategory.BEBIDAS to if ("CERVEZA" in haystack || "VINO" in haystack) "Cerveza y vino" else "Agua y bebidas"
 
-            // Carnicería y Pescadería
+            // Carnicería, Charcutería y Pescadería
             anyIn(haystack, "OSSO-BUCO", "OSOBUCO", "AÑOJO", "VACUNO", "PICADA", "SECRETO", "PAPADA",
                 "TAQUITO", "ENTRECOT", "CACHOPO", "BURGER", "HAMBURGUESA", "PECHUGA", "POLLO",
-                "LOMO", "FILETE", "JAMON", "JAMÓN", "BACON", "CABEZA LOMO", "CHORIZO", "SALMON", "SALMÓN",
-                "ATUN", "ATÚN", "MERLUZA", "GAMBA", "CARNE") ->
+                "LOMO", "FILETE", "JAMON", "JAMÓN", "BACON", "BEICON", "CABEZA LOMO", "CHORIZO",
+                "FUET", "ESPETEC", "SECALLONA", "LONGANIZA", "SALCHICHON", "SALCHICHÓN",
+                "PLUMA", "PRESA", "LAGARTO", "SOLOMILLO", "COSTILLA", "CHULETA", "CHULETON", "CHULETÓN",
+                "PANCETA", "CHISTORRA", "MORCILLA", "SOBRASADA", "BUTIFARRA", "BOTIFARRA",
+                "LACON", "LACÓN", "CECINA", "PASTRAMI", "MORTADELA", "CHOPED", "CHOPPED",
+                "PAVO", "PALETA", "TERNERA", "CORDERO", "CONEJO", "ALITAS", "CONTRAMUSLO", "MUSLO",
+                "ALBONDIGA", "ALBÓNDIGA", "SALCHICHA", "FRANKFURT", "CODILLO", "MOLLEJA", "CERDO", "IBERICO", "IBÉRICO",
+                "SALMON", "SALMÓN", "ATUN", "ATÚN", "MERLUZA", "GAMBA", "BACALAO", "DORADA",
+                "LUBINA", "CALAMAR", "PULPO", "MEJILLON", "MEJILLÓN", "LANGOSTINO", "BOQUERON",
+                "BOQUERÓN", "SARDINA", "SEPIA", "TRUCHA", "EMPERADOR", "RAPE", "CABALLA", "CARNE", "PESCADO") ->
                 ExpenseCategory.CARNICERIA_PESCADERIA to "Carne y pescado"
 
             // Frutas y Verduras
@@ -567,7 +624,7 @@ object SpanishDeterministicParser {
 
             // Panadería y Bollería
             anyIn(haystack, "PAN ", "PAN.", "BOCADILLO", "BRETZEL", "PRETZEL", "CROISSANT",
-                "BRIOCHE", "NAPOLITANA", "MAGDALENA", "BOREK", "BAGUETTE", "PANECILLO", "PISTACHO") ->
+                "BRIOCHE", "NAPOLITANA", "MAGDALENA", "BOREK", "BAGUETTE", "PANECILLO") ->
                 ExpenseCategory.PANADERIA_BOLLERIA to "Panadería y horno"
 
             // Snacks y Dulces

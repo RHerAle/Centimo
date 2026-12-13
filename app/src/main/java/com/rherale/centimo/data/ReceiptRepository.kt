@@ -246,22 +246,49 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
         pattern: String,
         category: ExpenseCategory,
         subcategory: String = category.defaultSubcategory,
+        displayName: String = "",
         applyToExisting: Boolean = true
-    ) = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         val clean = pattern.trim()
-        if (clean.isEmpty()) return@withContext
+        if (clean.isEmpty()) return@withContext 0
         db.upsertCategoryRule(
             CategoryRule(
                 normalizedPattern = clean.uppercase(),
                 category = category,
-                subcategory = subcategory
+                subcategory = subcategory,
+                displayName = displayName.trim()
             )
         )
-        if (applyToExisting) {
-            db.updateCategoryForMatchingItems(clean, category, subcategory)
+        val affected = if (applyToExisting) {
+            db.updateCategoryForMatchingItems(clean, category, subcategory, displayName.trim())
+        } else {
+            0
         }
         _categoryRules.value = db.getAllCategoryRules()
         _receipts.value = db.getAllReceipts()
+        affected
+    }
+
+    suspend fun deleteCategoryRule(pattern: String) = withContext(Dispatchers.IO) {
+        db.deleteCategoryRule(pattern)
+        _categoryRules.value = db.getAllCategoryRules()
+    }
+
+    suspend fun applyAllPersonalRulesToExisting(): Int = withContext(Dispatchers.IO) {
+        val rules = db.getAllCategoryRules()
+        var totalAffected = 0
+        rules.forEach { rule ->
+            totalAffected += db.updateCategoryForMatchingItems(
+                pattern = rule.normalizedPattern,
+                category = rule.category,
+                subcategory = rule.subcategory,
+                displayName = rule.displayName
+            )
+        }
+        if (totalAffected > 0) {
+            _receipts.value = db.getAllReceipts()
+        }
+        totalAffected
     }
 
     private fun reconcile(receipt: Receipt): Receipt {

@@ -59,34 +59,32 @@ object ReceiptJsonParser {
             val llmSubcategory = obj.optString("subcategory", "").trim()
                 .ifBlank { llmCategory.defaultSubcategory }
 
-            // Regla del usuario tiene prioridad sobre la predicción del modelo
-            val matchedRule = categoryRules.firstOrNull { rule ->
-                val p = rule.normalizedPattern.trim().uppercase()
-                p.isNotEmpty() && (normName.uppercase() == p || rawName.uppercase() == p ||
-                    normName.uppercase().contains(p) || rawName.uppercase().contains(p))
-            }
+            // Regla del usuario (Mi diccionario personal) tiene prioridad sobre la predicción del modelo
+            val matchedRule = SpanishDeterministicParser.findMatchingRule(rawName, normName, categoryRules)
 
+            val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: normName
             val finalCategory = matchedRule?.category ?: llmCategory
             val finalSubcategory = matchedRule?.subcategory ?: llmSubcategory
 
-            val qty = readNumber(obj, "quantity") ?: 1.0
+            val qty = (readNumber(obj, "quantity") ?: 1.0).let { if (it <= 0.0) 1.0 else it }
             val unit = obj.optString("unit", "ud").trim().ifBlank { "ud" }
-            val unitPrice = readNumber(obj, "unitPrice")
+            val rawUnitPrice = readNumber(obj, "unitPrice")
             val discount = readNumber(obj, "discount") ?: 0.0
-            val totalPrice = readNumber(obj, "totalPrice") ?: 0.0
+            val totalPrice = round2(readNumber(obj, "totalPrice") ?: 0.0)
+            val safeUnitPrice = SpanishDeterministicParser.sanitizeUnitPrice(qty, rawUnitPrice, totalPrice)
             val ivaPercent = readNumber(obj, "ivaPercent")
 
             parsedItems.add(
                 ReceiptItem(
-                    rawName = rawName.ifBlank { normName },
-                    normalizedName = normName,
+                    rawName = rawName.ifBlank { finalName },
+                    normalizedName = finalName,
                     category = finalCategory,
                     subcategory = finalSubcategory,
-                    quantity = if (qty <= 0.0) 1.0 else qty,
+                    quantity = qty,
                     unit = unit,
-                    unitPrice = unitPrice,
+                    unitPrice = safeUnitPrice,
                     discount = discount,
-                    totalPrice = round2(totalPrice),
+                    totalPrice = totalPrice,
                     ivaPercent = ivaPercent
                 )
             )

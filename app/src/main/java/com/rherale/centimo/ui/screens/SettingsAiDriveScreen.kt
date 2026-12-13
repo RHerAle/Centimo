@@ -19,13 +19,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Eco
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Info
@@ -33,7 +37,9 @@ import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import com.rherale.centimo.BuildConfig
+import com.rherale.centimo.ai.BenchmarkUiState
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.data.DriveSyncMode
 import com.rherale.centimo.domain.AcceleratorPreference
@@ -77,10 +84,13 @@ import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DownloadState
+import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.NutritionSyncProgress
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.ui.Formatters
+import com.rherale.centimo.ui.components.CategoryPickerDialog
+import com.rherale.centimo.ui.components.CategoryPill
 import com.rherale.centimo.update.UpdateUiState
 import java.util.Locale
 
@@ -93,8 +103,16 @@ fun SettingsAiDriveScreen(
     downloadState: DownloadState,
     updateUiState: UpdateUiState,
     installedSha1: String,
+    isPaddleOcrBundled: Boolean = true,
+    benchmarkState: BenchmarkUiState = BenchmarkUiState(),
     nutritionCacheCount: Int = 0,
     nutritionSyncProgress: NutritionSyncProgress = NutritionSyncProgress(),
+    onSetPaddleOcrEnabled: (Boolean) -> Unit = {},
+    onRunBenchmark: () -> Unit = {},
+    onApplyRecommendedSettings: () -> Unit = {},
+    onSavePersonalRule: (String, String, ExpenseCategory) -> Unit = { _, _, _ -> },
+    onDeletePersonalRule: (String) -> Unit = {},
+    onApplyAllPersonalRules: () -> Unit = {},
     onDownloadModel: (AiModelSpec) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModel: (AiModelSpec) -> Unit,
@@ -128,6 +146,8 @@ fun SettingsAiDriveScreen(
 ) {
     val context = LocalContext.current
     var showDriveHelp by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<CategoryRule?>(null) }
+    var showNewRuleDialog by remember { mutableStateOf(false) }
     var bridgeUrlInput by remember(settings.driveBridgeUrl) { mutableStateOf(settings.driveBridgeUrl) }
     var bridgeTokenInput by remember(settings.driveBridgeToken) { mutableStateOf(settings.driveBridgeToken) }
 
@@ -579,6 +599,329 @@ fun SettingsAiDriveScreen(
             }
         }
 
+        // Double-Layer Built-in OCR Card (ML Kit + PaddleOCR v5 ONNX)
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.DocumentScanner, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Doble capa OCR integrada", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "PaddleOCR v5 Latin (ONNX en el APK)",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                if (isPaddleOcrBundled) {
+                                    "Capa 1 ML Kit (~0,2 s) → si hay descuadre o arrugas entra automáticamente Capa 2 PaddleOCR v5 sin descargar nada."
+                                } else {
+                                    "Modelos PaddleOCR no detectados en los recursos del paquete."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.paddleOcrEnabled && isPaddleOcrBundled,
+                            enabled = isPaddleOcrBundled,
+                            onCheckedChange = onSetPaddleOcrEnabled
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hardware Profiler & On-Device AI Benchmark Card
+        item {
+            val hw = benchmarkState.hardware
+            val rec = benchmarkState.report?.recommendation ?: benchmarkState.quickRecommendation
+            val report = benchmarkState.report
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Benchmark IA y Recomendador", style = MaterialTheme.typography.titleMedium)
+                    }
+
+                    if (hw != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "${hw.deviceModel} · ${hw.socModel}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    String.format(
+                                        Locale.forLanguageTag("es-ES"),
+                                        "RAM: %.1f GB (%.1f GB libres) · %d núcleos · Libre: %.1f GB · %s",
+                                        hw.totalRamGb,
+                                        hw.availRamGb,
+                                        hw.cpuCores,
+                                        hw.freeStorageGb,
+                                        if (hw.hasVulkanGpu) "GPU Vulkan" else "Solo CPU"
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (rec != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Recomendado: ${rec.recommendedLabel}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    rec.tierBadge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    rec.reasoning,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (benchmarkState.isRunning) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(
+                                benchmarkState.stepLabel.ifBlank { "Ejecutando benchmark..." },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    } else if (report != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Resultados reales en este teléfono",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                report.mlKitOcrMs?.let { ms ->
+                                    Text(
+                                        "• Capa 1 (ML Kit OCR): $ms ms (${report.mlKitCharsRead} caract.)",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                report.paddleOcrMs?.let { ms ->
+                                    Text(
+                                        "• Capa 2 (PaddleOCR v5 ONNX): $ms ms (${report.paddleCharsRead} caract.)",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                Text(
+                                    "• Índice CPU inferencia: ${report.cpuScore} / 1000",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                report.activeLlmModelName?.let { name ->
+                                    val llmSummary = when {
+                                        report.activeLlmError != null -> "falló (${report.activeLlmError})"
+                                        report.activeLlmMs != null -> String.format(
+                                            Locale.forLanguageTag("es-ES"),
+                                            "%.1f s (%s)",
+                                            report.activeLlmMs / 1000.0,
+                                            report.activeLlmBackend ?: "local"
+                                        )
+                                        else -> "sin medir"
+                                    }
+                                    Text(
+                                        "• IA activa ($name): $llmSummary",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onRunBenchmark,
+                            enabled = !benchmarkState.isRunning,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (report == null) "Ejecutar benchmark" else "Repetir benchmark",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (rec != null) {
+                            OutlinedButton(
+                                onClick = onApplyRecommendedSettings,
+                                enabled = !benchmarkState.isRunning
+                            ) {
+                                Text("Aplicar", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Personal Dictionary Card ("Mi diccionario personal")
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Book, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Mi diccionario personal (${categoryRules.size})", style = MaterialTheme.typography.titleMedium)
+                        }
+                        TextButton(onClick = { showNewRuleDialog = true }) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Añadir")
+                        }
+                    }
+                    Text(
+                        "Enséñale a Céntimo abreviaturas raras de tus tickets (p. ej. «PLUMA» → «Pluma ibérica» en Carnicería). Se aplican automáticamente en futuros escaneos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (categoryRules.isEmpty()) {
+                        Text(
+                            "Todavía no tienes reglas personalizadas. También puedes crearlas al editar cualquier producto en un ticket.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            categoryRules.take(25).forEach { rule ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (rule.displayName.isNotBlank() &&
+                                                    !rule.displayName.equals(rule.normalizedPattern, ignoreCase = true)
+                                                ) {
+                                                    "${rule.normalizedPattern} → ${rule.displayName}"
+                                                } else {
+                                                    rule.normalizedPattern
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${rule.category.emoji} ${rule.category.displayName}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = { editingRule = rule }) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = "Editar regla", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onDeletePersonalRule(rule.normalizedPattern) }) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Borrar regla",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (receipts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onApplyAllPersonalRules,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Aplicar diccionario a facturas existentes")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Model Catalog Header
         item {
             Row(
@@ -594,11 +937,16 @@ fun SettingsAiDriveScreen(
             val isDownloaded = spec.id in downloadedModelIds
             val isActive = settings.activeModelId == spec.id
             val isThisDownloading = downloadState.isDownloading && downloadState.modelId == spec.id
+            val activeRec = benchmarkState.report?.recommendation ?: benchmarkState.quickRecommendation
+            val isRecommendedForDevice = activeRec?.recommendedModelId == spec.id
+            val estSeconds = activeRec?.estimatedSecondsByModelId?.get(spec.id)
 
             ModelSpecCard(
                 spec = spec,
                 isDownloaded = isDownloaded,
                 isActive = isActive,
+                isRecommendedForDevice = isRecommendedForDevice,
+                estimatedSeconds = estSeconds,
                 isDownloading = isThisDownloading,
                 downloadState = downloadState,
                 anyDownloadActive = downloadState.isDownloading,
@@ -715,6 +1063,79 @@ fun SettingsAiDriveScreen(
             }
         }
     }
+
+    if (showNewRuleDialog || editingRule != null) {
+        PersonalRuleEditorDialog(
+            initial = editingRule,
+            onDismiss = {
+                showNewRuleDialog = false
+                editingRule = null
+            },
+            onSave = { pattern, displayName, category ->
+                onSavePersonalRule(pattern, displayName, category)
+                showNewRuleDialog = false
+                editingRule = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun PersonalRuleEditorDialog(
+    initial: CategoryRule?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, ExpenseCategory) -> Unit
+) {
+    var pattern by remember(initial) { mutableStateOf(initial?.normalizedPattern ?: "") }
+    var displayName by remember(initial) { mutableStateOf(initial?.displayName ?: "") }
+    var category by remember(initial) { mutableStateOf(initial?.category ?: ExpenseCategory.CARNICERIA_PESCADERIA) }
+    var showCatPicker by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Nueva regla de diccionario" else "Editar regla") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pattern,
+                    onValueChange = { pattern = it },
+                    label = { Text("Texto en el ticket (p. ej. PLUMA)") },
+                    singleLine = true,
+                    enabled = initial == null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text("Nombre claro (opcional, p. ej. Pluma ibérica)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                CategoryPill(category = category, onClick = { showCatPicker = true })
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(pattern.trim(), displayName.trim(), category) },
+                enabled = pattern.isNotBlank()
+            ) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+
+    if (showCatPicker) {
+        CategoryPickerDialog(
+            currentCategory = category,
+            productName = displayName.ifBlank { pattern },
+            onDismiss = { showCatPicker = false },
+            onSelect = { selected, _ ->
+                category = selected
+                showCatPicker = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -722,6 +1143,8 @@ private fun ModelSpecCard(
     spec: AiModelSpec,
     isDownloaded: Boolean,
     isActive: Boolean,
+    isRecommendedForDevice: Boolean = false,
+    estimatedSeconds: Double? = null,
     isDownloading: Boolean,
     downloadState: DownloadState,
     anyDownloadActive: Boolean,
@@ -752,9 +1175,32 @@ private fun ModelSpecCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(spec.displayName, style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(spec.displayName, style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (isRecommendedForDevice) {
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "★ Recomendado para tu móvil",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    val estLabel = estimatedSeconds?.let {
+                        String.format(Locale.forLanguageTag("es-ES"), " · ~%.0f s/ticket IA", it)
+                    } ?: ""
                     Text(
-                        "${spec.badge} · ${spec.sizeGbLabel} · ~${spec.ramEstimateGb} GB RAM",
+                        "${spec.badge} · ${spec.sizeGbLabel} · ~${spec.ramEstimateGb} GB RAM$estLabel",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

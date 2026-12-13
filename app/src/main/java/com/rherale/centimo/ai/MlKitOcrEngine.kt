@@ -21,25 +21,29 @@ class MlKitOcrEngine {
         val bitmap = decodeOrientedBitmap(imageFile, maxDimension = 4200)
             ?: return@withContext ""
         try {
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
-            val result = recognizer.process(inputImage).await()
-            val boxes = mutableListOf<OcrBox>()
-            for (block in result.textBlocks) {
-                for (line in block.lines) {
-                    val rect = line.boundingBox
-                    val txt = line.text.trim()
-                    if (txt.isNotEmpty() && rect != null) {
-                        boxes.add(OcrBox(txt, rect.left, rect.top, rect.right, rect.bottom))
-                    }
-                }
-            }
-            if (boxes.isNotEmpty()) {
-                SpatialReceiptLayoutReconstructor.reconstruct(boxes)
-            } else {
-                result.text
-            }
+            recognizeBitmap(bitmap)
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    suspend fun recognizeBitmap(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
+        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val result = recognizer.process(inputImage).await()
+        val boxes = mutableListOf<OcrBox>()
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+                val rect = line.boundingBox
+                val txt = line.text.trim()
+                if (txt.isNotEmpty() && rect != null) {
+                    boxes.add(OcrBox(txt, rect.left, rect.top, rect.right, rect.bottom))
+                }
+            }
+        }
+        if (boxes.isNotEmpty()) {
+            SpatialReceiptLayoutReconstructor.reconstruct(boxes)
+        } else {
+            result.text
         }
     }
 

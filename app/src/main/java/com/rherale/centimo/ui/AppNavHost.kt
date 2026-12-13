@@ -116,6 +116,7 @@ fun AppNavHost(viewModel: AppViewModel) {
     val pendingDuplicateConfirmation by viewModel.pendingDuplicateConfirmation.collectAsState()
     val cachedDrivePhotos by viewModel.cachedDrivePhotos.collectAsState()
     val loadingDrivePhotoReceiptId by viewModel.loadingDrivePhotoReceiptId.collectAsState()
+    val benchmarkState by viewModel.benchmarkState.collectAsState()
     val isAnalyzingSingle by viewModel.isAnalyzingSingle.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
 
@@ -341,6 +342,24 @@ fun AppNavHost(viewModel: AppViewModel) {
         Routes.ANALYTICS
     )
 
+    fun navigateTopLevel(route: String) {
+        if (currentRoute == route) return
+        if (route == Routes.DASHBOARD) {
+            val popped = navController.popBackStack(Routes.DASHBOARD, inclusive = false)
+            if (!popped) {
+                navController.navigate(Routes.DASHBOARD) {
+                    popUpTo(navController.graph.id) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        } else {
+            navController.navigate(route) {
+                popUpTo(Routes.DASHBOARD) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
@@ -359,61 +378,31 @@ fun AppNavHost(viewModel: AppViewModel) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = currentRoute == Routes.DASHBOARD,
-                        onClick = {
-                            navController.navigate(Routes.DASHBOARD) {
-                                popUpTo(Routes.DASHBOARD) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTopLevel(Routes.DASHBOARD) },
                         icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
                         label = { Text("Resumen", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.RECEIPTS,
-                        onClick = {
-                            navController.navigate(Routes.RECEIPTS) {
-                                popUpTo(Routes.DASHBOARD) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTopLevel(Routes.RECEIPTS) },
                         icon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null) },
                         label = { Text("Facturas", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.ANALYTICS,
-                        onClick = {
-                            navController.navigate(Routes.ANALYTICS) {
-                                popUpTo(Routes.DASHBOARD) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTopLevel(Routes.ANALYTICS) },
                         icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
                         label = { Text("Categ.", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.NUTRITION,
-                        onClick = {
-                            navController.navigate(Routes.NUTRITION) {
-                                popUpTo(Routes.DASHBOARD) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTopLevel(Routes.NUTRITION) },
                         icon = { Icon(Icons.Outlined.Eco, contentDescription = null) },
                         label = { Text("Nutrición", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == Routes.SETTINGS,
-                        onClick = {
-                            navController.navigate(Routes.SETTINGS) {
-                                popUpTo(Routes.DASHBOARD) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTopLevel(Routes.SETTINGS) },
                         icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
                         label = { Text("IA/Drive", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
@@ -439,12 +428,12 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onExportExcel = { viewModel.exportAndShareExcel() },
                     onSyncDrive = {
                         viewModel.syncDriveSmart(context as? Activity) {
-                            navController.navigate(Routes.SETTINGS)
+                            navigateTopLevel(Routes.SETTINGS)
                         }
                     },
-                    onOpenAiSettings = { navController.navigate(Routes.SETTINGS) },
-                    onOpenCategoryAnalytics = { navController.navigate(Routes.ANALYTICS) },
-                    onOpenNutrition = { navController.navigate(Routes.NUTRITION) },
+                    onOpenAiSettings = { navigateTopLevel(Routes.SETTINGS) },
+                    onOpenCategoryAnalytics = { navigateTopLevel(Routes.ANALYTICS) },
+                    onOpenNutrition = { navigateTopLevel(Routes.NUTRITION) },
                     onOpenShoppingList = { navController.navigate(Routes.SHOPPING_LIST) },
                     onSaveBudget = { k, limit -> viewModel.saveBudget(k, limit) },
                     onDeleteBudget = { k -> viewModel.deleteBudget(k) },
@@ -511,8 +500,18 @@ fun AppNavHost(viewModel: AppViewModel) {
                     downloadState = downloadState,
                     updateUiState = updateUiState,
                     installedSha1 = viewModel.installedSha1,
+                    isPaddleOcrBundled = viewModel.isPaddleOcrBundled,
+                    benchmarkState = benchmarkState,
                     nutritionCacheCount = nutritionByKey.size,
                     nutritionSyncProgress = nutritionSyncProgress,
+                    onSetPaddleOcrEnabled = { viewModel.setPaddleOcrEnabled(it) },
+                    onRunBenchmark = { viewModel.runAiBenchmark() },
+                    onApplyRecommendedSettings = { viewModel.applyRecommendedSettings() },
+                    onSavePersonalRule = { pattern, displayName, cat ->
+                        viewModel.savePersonalDictionaryRule(pattern, displayName, cat, applyToExisting = true)
+                    },
+                    onDeletePersonalRule = { viewModel.deletePersonalDictionaryRule(it) },
+                    onApplyAllPersonalRules = { viewModel.applyAllPersonalRulesToExisting() },
                     onDownloadModel = { viewModel.downloadModel(it) },
                     onCancelDownload = { viewModel.cancelModelDownload() },
                     onDeleteModel = { viewModel.deleteModel(it) },
@@ -579,6 +578,9 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onUpdateReceipt = { viewModel.updateReceipt(it) },
                     onUpdateItemCategory = { r, idx, cat, rememberRule ->
                         viewModel.updateItemCategory(r, idx, cat, rememberRule)
+                    },
+                    onSavePersonalRule = { pattern, displayName, cat ->
+                        viewModel.savePersonalDictionaryRule(pattern, displayName, cat, applyToExisting = true)
                     },
                     onReanalyze = { r, mode -> viewModel.reanalyzeReceipt(r, mode) },
                     onDeleteReceipt = { viewModel.deleteReceipt(it) }

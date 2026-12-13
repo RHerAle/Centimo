@@ -85,6 +85,7 @@ class ReceiptDatabase(context: Context) :
                 normalized_pattern TEXT PRIMARY KEY,
                 category TEXT NOT NULL,
                 subcategory TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -126,6 +127,11 @@ class ReceiptDatabase(context: Context) :
             runCatching { db.execSQL("ALTER TABLE shopping_list_items ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0") }
             db.execSQL("UPDATE shopping_list_items SET updated_at = created_at WHERE updated_at = 0")
             createSyncTables(db)
+        }
+        if (oldVersion < 5) {
+            runCatching {
+                db.execSQL("ALTER TABLE category_rules ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            }
         }
     }
 
@@ -349,6 +355,7 @@ class ReceiptDatabase(context: Context) :
             put("normalized_pattern", rule.normalizedPattern.trim().uppercase())
             put("category", rule.category.name)
             put("subcategory", rule.subcategory)
+            put("display_name", rule.displayName.trim())
             put("updated_at", rule.updatedAt)
         }
         writableDatabase.insertWithOnConflict(
@@ -359,15 +366,23 @@ class ReceiptDatabase(context: Context) :
         )
     }
 
+    fun deleteCategoryRule(pattern: String) {
+        val p = pattern.trim().uppercase()
+        if (p.isEmpty()) return
+        writableDatabase.delete("category_rules", "normalized_pattern = ?", arrayOf(p))
+    }
+
     fun getAllCategoryRules(): List<CategoryRule> {
         val rules = mutableListOf<CategoryRule>()
         readableDatabase.rawQuery("SELECT * FROM category_rules ORDER BY updated_at DESC", null).use { c ->
+            val displayIdx = c.getColumnIndex("display_name")
             while (c.moveToNext()) {
                 rules.add(
                     CategoryRule(
                         normalizedPattern = c.getString(c.getColumnIndexOrThrow("normalized_pattern")),
                         category = ExpenseCategory.fromKeyOrName(c.getString(c.getColumnIndexOrThrow("category"))),
                         subcategory = c.getString(c.getColumnIndexOrThrow("subcategory")),
+                        displayName = if (displayIdx >= 0 && !c.isNull(displayIdx)) c.getString(displayIdx) else "",
                         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
                     )
                 )
@@ -376,31 +391,50 @@ class ReceiptDatabase(context: Context) :
         return rules
     }
 
-    fun updateCategoryForMatchingItems(pattern: String, category: ExpenseCategory, subcategory: String) {
+    fun updateCategoryForMatchingItems(
+        pattern: String,
+        category: ExpenseCategory,
+        subcategory: String,
+        displayName: String = ""
+    ): Int {
         val p = pattern.trim().uppercase()
-        if (p.isEmpty()) return
+        if (p.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("category", category.name)
             put("subcategory", subcategory)
+            if (displayName.isNotBlank()) {
+                put("normalized_name", displayName.trim())
+            }
         }
-        writableDatabase.update(
-            "receipt_items",
-            values,
-            "UPPER(normalized_name) = ? OR UPPER(raw_name) = ?",
-            arrayOf(p, p)
-        )
-        writableDatabase.execSQL(
-            """
-            UPDATE receipts
-            SET updated_at = ?
-            WHERE id IN (
-                SELECT DISTINCT receipt_id FROM receipt_items
-                WHERE UPPER(normalized_name) = ? OR UPPER(raw_name) = ?
+        val useContains = p.length >= 4
+        val whereClause = if (useContains) {
+            "UPPER(normalized_name) = ? OR UPPER(raw_name) = ? OR UPPER(normalized_name) LIKE ? OR UPPER(raw_name) LIKE ?"
+        } else {
+            "UPPER(normalized_name) = ? OR UPPER(raw_name) = ?"
+        }
+        val likeArg = "%$p%"
+        val whereArgs = if (useContains) arrayOf(p, p, likeArg, likeArg) else arrayOf(p, p)
+        val updatedCount = writableDatabase.update("receipt_items", values, whereClause, whereArgs)
+        if (updatedCount > 0) {
+            val touchArgs = if (useContains) {
+                arrayOf<Any>(now, p, p, likeArg, likeArg)
+            } else {
+                arrayOf<Any>(now, p, p)
+            }
+            writableDatabase.execSQL(
+                """
+                UPDATE receipts
+                SET updated_at = ?
+                WHERE id IN (
+                    SELECT DISTINCT receipt_id FROM receipt_items
+                    WHERE $whereClause
+                )
+                """.trimIndent(),
+                touchArgs
             )
-            """.trimIndent(),
-            arrayOf<Any>(now, p, p)
-        )
+        }
+        return updatedCount
     }
 
     fun getAllNutritionCache(): Map<String, ProductNutrition> {
@@ -689,6 +723,7 @@ class ReceiptDatabase(context: Context) :
                     put("normalized_pattern", rule.normalizedPattern.trim().uppercase())
                     put("category", rule.category.name)
                     put("subcategory", rule.subcategory)
+                    put("display_name", rule.displayName.trim())
                     put("updated_at", rule.updatedAt)
                 }
                 db.insertWithOnConflict("category_rules", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -811,7 +846,7 @@ class ReceiptDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "centimo.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         private val json = Json {
             ignoreUnknownKeys = true

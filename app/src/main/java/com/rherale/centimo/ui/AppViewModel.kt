@@ -8,10 +8,13 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.rherale.centimo.ai.BenchmarkUiState
+import com.rherale.centimo.ai.DeviceAiBenchmark
 import com.rherale.centimo.ai.LiteRtLmReceiptEngine
 import com.rherale.centimo.ai.MlKitOcrEngine
 import com.rherale.centimo.ai.ModelDownloadManager
 import com.rherale.centimo.ai.NutritionInsightPrompts
+import com.rherale.centimo.ai.PaddleOcrEngine
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
 import com.rherale.centimo.ai.SpanishDeterministicParser
 import com.rherale.centimo.analytics.DuplicateReceiptDetector
@@ -86,9 +89,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ReceiptRepository(db)
     private val settingsStore = SettingsStore(application)
     private val ocrEngine = MlKitOcrEngine()
+    private val paddleOcrEngine = PaddleOcrEngine(application)
     private val aiEngine = LiteRtLmReceiptEngine(application)
     val modelManager = ModelDownloadManager(application)
-    private val coordinator = ReceiptAnalysisCoordinator(application, ocrEngine, aiEngine, modelManager)
+    private val coordinator = ReceiptAnalysisCoordinator(application, ocrEngine, aiEngine, modelManager, paddleOcrEngine)
+    val isPaddleOcrBundled: Boolean = paddleOcrEngine.isBundledAvailable
     private val zipImporter = ZipBatchImporter(application, coordinator, repository)
     private val shareExporter = LocalShareExporter(application)
     private val driveAuth = GoogleDriveAuthManager(application)
@@ -172,14 +177,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _loadingDrivePhotoReceiptId = MutableStateFlow<Long?>(null)
     val loadingDrivePhotoReceiptId: StateFlow<Long?> = _loadingDrivePhotoReceiptId.asStateFlow()
 
+    private val _benchmarkState = MutableStateFlow(BenchmarkUiState())
+    val benchmarkState: StateFlow<BenchmarkUiState> = _benchmarkState.asStateFlow()
+
     private var otaDownloadJob: Job? = null
     private var batchJob: Job? = null
+    private var benchmarkJob: Job? = null
     private val batchSkipLlmFlag = AtomicBoolean(false)
     private var lastAccessToken: String? = null
     private var pendingOAuthSyncPhotos: Boolean = true
     private var pendingPhotoLoadReceipt: Receipt? = null
 
     init {
+        val hw = runCatching { DeviceAiBenchmark.inspectHardware(application) }.getOrNull()
+        if (hw != null) {
+            _benchmarkState.value = BenchmarkUiState(
+                hardware = hw,
+                quickRecommendation = DeviceAiBenchmark.recommendModel(hw)
+            )
+        }
         viewModelScope.launch {
             repository.loadAll()
             refreshDownloadedModels()
@@ -244,7 +260,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelId = s.activeModelId,
                     analysisMode = s.analysisMode,
                     accelerator = s.accelerator,
-                    categoryRules = categoryRules.value
+                    categoryRules = categoryRules.value,
+                    enablePaddleOcrFallback = s.paddleOcrEnabled
                 )
                 val duplicateMatch = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                 if (duplicateMatch != null) {
@@ -316,7 +333,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value,
                             allowVisionEscalation = false,
-                            skipLlm = batchSkipLlmFlag.get()
+                            skipLlm = batchSkipLlmFlag.get(),
+                            enablePaddleOcrFallback = s.paddleOcrEnabled
                         )
                         val sec = (System.currentTimeMillis() - t0) / 1000.0
                         val aiFailure = coordinator.lastAiFailureReason
@@ -389,7 +407,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelId = s.activeModelId,
                     analysisMode = s.analysisMode,
                     accelerator = s.accelerator,
-                    categoryRules = categoryRules.value
+                    categoryRules = categoryRules.value,
+                    enablePaddleOcrFallback = s.paddleOcrEnabled
                 )
                 val duplicateMatch = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                 if (duplicateMatch != null) {
@@ -458,7 +477,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value,
                             allowVisionEscalation = false,
-                            skipLlm = batchSkipLlmFlag.get()
+                            skipLlm = batchSkipLlmFlag.get(),
+                            enablePaddleOcrFallback = s.paddleOcrEnabled
                         )
                         val sec = (System.currentTimeMillis() - t0) / 1000.0
                         val aiFailure = coordinator.lastAiFailureReason
@@ -521,7 +541,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelId = s.activeModelId,
                     analysisMode = s.analysisMode,
                     accelerator = s.accelerator,
-                    skipLlmFlag = batchSkipLlmFlag
+                    skipLlmFlag = batchSkipLlmFlag,
+                    enablePaddleOcrFallback = s.paddleOcrEnabled
                 ).collect { progress ->
                     _batchProgress.value = progress
                 }
@@ -603,10 +624,123 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     pattern = item.normalizedName.ifBlank { item.rawName },
                     category = newCategory,
                     subcategory = newCategory.defaultSubcategory,
+                    displayName = item.normalizedName,
                     applyToExisting = true
                 )
                 _statusMessage.value = "Regla aprendida: «${item.normalizedName}» → ${newCategory.displayName}"
             }
+        }
+    }
+
+    fun savePersonalDictionaryRule(
+        pattern: String,
+        displayName: String,
+        category: ExpenseCategory,
+        applyToExisting: Boolean = true
+    ) {
+        val cleanPattern = pattern.trim()
+        if (cleanPattern.isEmpty()) return
+        viewModelScope.launch {
+            val affected = repository.saveCategoryOverride(
+                pattern = cleanPattern,
+                category = category,
+                subcategory = category.defaultSubcategory,
+                displayName = displayName.trim(),
+                applyToExisting = applyToExisting
+            )
+            _statusMessage.value = buildString {
+                append("Regla guardada: «$cleanPattern» → ")
+                if (displayName.isNotBlank()) append("${displayName.trim()} · ")
+                append(category.displayName)
+                if (affected > 0) append(" ($affected productos actualizados)")
+            }
+        }
+    }
+
+    fun deletePersonalDictionaryRule(pattern: String) {
+        viewModelScope.launch {
+            repository.deleteCategoryRule(pattern)
+            _statusMessage.value = "Regla eliminada de tu diccionario."
+        }
+    }
+
+    fun applyAllPersonalRulesToExisting() {
+        viewModelScope.launch {
+            val affected = repository.applyAllPersonalRulesToExisting()
+            _statusMessage.value = if (affected > 0) {
+                "Diccionario aplicado: $affected artículos actualizados en tus facturas."
+            } else {
+                "Todas tus facturas ya están alineadas con tu diccionario personal."
+            }
+        }
+    }
+
+    fun setPaddleOcrEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setPaddleOcrEnabled(enabled)
+            _statusMessage.value = if (enabled) {
+                "Doble capa OCR activada (ML Kit + PaddleOCR v5 integrado)."
+            } else {
+                "Capa 2 PaddleOCR pausada (solo ML Kit + IA)."
+            }
+        }
+    }
+
+    fun runAiBenchmark() {
+        if (_benchmarkState.value.isRunning) return
+        benchmarkJob?.cancel()
+        benchmarkJob = viewModelScope.launch {
+            val cur = _benchmarkState.value
+            _benchmarkState.value = cur.copy(
+                isRunning = true,
+                stepLabel = "Iniciando benchmark del dispositivo..."
+            )
+            try {
+                val s = settings.value
+                val report = DeviceAiBenchmark.runFullBenchmark(
+                    context = getApplication(),
+                    mlKitOcr = ocrEngine,
+                    paddleOcr = paddleOcrEngine,
+                    aiEngine = aiEngine,
+                    modelManager = modelManager,
+                    activeModelId = s.activeModelId,
+                    accelerator = s.accelerator,
+                    onStep = { step ->
+                        _benchmarkState.value = _benchmarkState.value.copy(stepLabel = step)
+                    }
+                )
+                _benchmarkState.value = BenchmarkUiState(
+                    isRunning = false,
+                    stepLabel = "",
+                    hardware = report.hardware,
+                    quickRecommendation = report.recommendation,
+                    report = report
+                )
+                _statusMessage.value = "Benchmark completado · Recomendado: ${report.recommendation.recommendedLabel}"
+            } catch (ce: CancellationException) {
+                _benchmarkState.value = _benchmarkState.value.copy(isRunning = false, stepLabel = "")
+                throw ce
+            } catch (t: Throwable) {
+                _benchmarkState.value = _benchmarkState.value.copy(isRunning = false, stepLabel = "")
+                _statusMessage.value = "Error en benchmark: ${t.message}"
+            }
+        }
+    }
+
+    fun applyRecommendedSettings() {
+        val rec = _benchmarkState.value.report?.recommendation
+            ?: _benchmarkState.value.quickRecommendation
+            ?: return
+        viewModelScope.launch {
+            settingsStore.setAnalysisMode(rec.suggestedMode)
+            settingsStore.setAccelerator(rec.suggestedAccelerator)
+            settingsStore.setPaddleOcrEnabled(true)
+            rec.recommendedModelId?.let { id ->
+                if (id in _downloadedModelIds.value) {
+                    settingsStore.setActiveModelId(id)
+                }
+            }
+            _statusMessage.value = "Ajustes recomendados aplicados (${rec.suggestedMode.displayName}, ${rec.suggestedAccelerator.displayName})."
         }
     }
 
@@ -1610,7 +1744,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        viewModelScope.launch { aiEngine.release() }
+        viewModelScope.launch {
+            aiEngine.release()
+            paddleOcrEngine.release()
+        }
     }
 
     companion object {

@@ -146,6 +146,40 @@ object ReceiptJsonParser {
      * sobre una factura ya cuadrada por OCR, preservando precios y cantidades exactas y
      * aplicando prioridad a «Mi diccionario personal».
      */
+    /**
+     * Audita una respuesta de enriquecimiento (`[[i,"Nombre",c],...]`) y devuelve cuántos
+     * índices distintos válidos `0 until expectedCount` contienen nombre y categoría legibles.
+     * Sirve tanto para el Benchmark Pro como para detectar salidas truncadas en runtime.
+     */
+    fun countValidEnrichmentItems(jsonText: String, expectedCount: Int): Int {
+        if (expectedCount <= 0 || jsonText.isBlank()) return 0
+        val arr = runCatching { extractEnrichmentArray(jsonText) }.getOrNull() ?: return 0
+        val validIndices = HashSet<Int>()
+        for (i in 0 until arr.length()) {
+            val entry = arr.opt(i) ?: continue
+            when (entry) {
+                is JSONArray -> {
+                    val idx = entry.optInt(0, -1)
+                    val cleanName = entry.optString(1, "").trim()
+                    val catToken = parseCategoryToken(entry.opt(2))
+                    if (idx in 0 until expectedCount && cleanName.isNotBlank() && catToken.isNotBlank()) {
+                        validIndices.add(idx)
+                    }
+                }
+                is JSONObject -> {
+                    val idx = if (entry.has("i")) entry.optInt("i", -1) else entry.optInt("index", -1)
+                    val cleanName = entry.optString("n", entry.optString("normalizedName", "")).trim()
+                    val catRaw = if (entry.has("c")) entry.opt("c") else entry.opt("category")
+                    val catToken = parseCategoryToken(catRaw)
+                    if (idx in 0 until expectedCount && cleanName.isNotBlank() && catToken.isNotBlank()) {
+                        validIndices.add(idx)
+                    }
+                }
+            }
+        }
+        return validIndices.size
+    }
+
     fun applyEnrichmentJson(
         baseReceipt: Receipt,
         jsonText: String,

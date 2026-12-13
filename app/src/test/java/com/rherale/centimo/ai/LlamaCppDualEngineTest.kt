@@ -1,5 +1,6 @@
 package com.rherale.centimo.ai
 
+import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AiEngineRuntime
 import com.rherale.centimo.domain.AiModelCatalog
 import org.junit.Assert.assertEquals
@@ -76,5 +77,39 @@ class LlamaCppDualEngineTest {
         assertFalse(LlamaCppNative.isAvailable)
         assertFalse(PaddleOcrNative.isAvailable)
         assertEquals("Nativo no cargado", LlamaCppNative.safeCpuFeatures())
+        assertEquals("", LlamaCppNative.safeGpuBackendInfo())
+    }
+
+    @Test
+    fun `countValidEnrichmentItems detects complete vs truncated JSON output`() {
+        val complete = """[[0,"Fuet espetec",1],[1,"Pluma ibérica",1],[2,"Aceite oliva virgen extra",4],[3,"Abrillantador lavavajillas",9],[4,"Champú Pantene",8]]"""
+        val truncated = """[[0,"Fuet espetec",1],[1,"Plu"""
+
+        assertEquals(5, ReceiptJsonParser.countValidEnrichmentItems(complete, 5))
+        assertTrue(ReceiptJsonParser.countValidEnrichmentItems(truncated, 5) < 5)
+        assertEquals(0, ReceiptJsonParser.countValidEnrichmentItems("", 5))
+    }
+
+    @Test
+    fun `pickFastestBackend prefers complete 5 of 5 JSON over faster truncated speculative run`() {
+        val fastTruncated = BackendBenchmarkResult(
+            accelerator = AcceleratorPreference.GPU,
+            backendLabel = "GPU FP16 + Spec",
+            wallMs = 2300L,
+            decodeTokens = 10,
+            validItemsCount = 1,
+            expectedItemsCount = 5
+        )
+        val completeVerified = BackendBenchmarkResult(
+            accelerator = AcceleratorPreference.GPU,
+            backendLabel = "GPU FP16 (sin Spec)",
+            wallMs = 8400L,
+            decodeTokens = 58,
+            validItemsCount = 5,
+            expectedItemsCount = 5
+        )
+
+        val winner = DeviceAiBenchmark.pickFastestBackend(listOf(fastTruncated, completeVerified))
+        assertEquals("GPU FP16 (sin Spec)", winner?.backendLabel)
     }
 }

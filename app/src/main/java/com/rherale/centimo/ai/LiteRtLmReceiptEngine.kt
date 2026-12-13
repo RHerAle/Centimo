@@ -46,7 +46,8 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private data class LoadedKey(
         val modelPath: String,
         val accelerator: AcceleratorPreference,
-        val withVision: Boolean
+        val withVision: Boolean,
+        val allowSpeculative: Boolean = true
     )
 
     private val mutex = Mutex()
@@ -55,6 +56,9 @@ class LiteRtLmReceiptEngine(private val context: Context) {
 
     @Volatile
     private var activeConversation: Conversation? = null
+
+    @Volatile
+    private var speculativeDisabledForSession: Boolean = false
 
     var activeBackendLabel: String = "OCR espacial (IA en espera)"
         private set
@@ -78,6 +82,13 @@ class LiteRtLmReceiptEngine(private val context: Context) {
      */
     fun cancelActiveInference() {
         runCatching { activeConversation?.cancelProcess() }
+    }
+
+    /**
+     * Desactiva SpeculativeDecodingMode.ADAPTIVE durante la sesión si se detecta truncado de JSON.
+     */
+    fun disableSpeculativeForSession() {
+        speculativeDisabledForSession = true
     }
 
     fun inspectModelNpuBrand(modelFile: File): String {
@@ -132,14 +143,16 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         accelerator: AcceleratorPreference,
         userPrompt: String,
         systemPrompt: String = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
-        maxOutputTokens: Int = 512
+        maxOutputTokens: Int = 512,
+        allowSpeculative: Boolean = true
     ): LlmRunMetrics = withContext(Dispatchers.IO) {
         mutex.withLock {
             val activeEngine = ensureEngine(
                 modelFile = modelFile,
                 spec = spec,
                 accelerator = accelerator,
-                requireVision = false
+                requireVision = false,
+                allowSpeculative = allowSpeculative
             )
             runConversation(
                 activeEngine = activeEngine,
@@ -285,12 +298,15 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         modelFile: File,
         spec: AiModelSpec,
         accelerator: AcceleratorPreference,
-        requireVision: Boolean
+        requireVision: Boolean,
+        allowSpeculative: Boolean = true
     ): Engine {
         val needVision = requireVision && spec.supportsVision
+        val effectiveSpec = allowSpeculative && !speculativeDisabledForSession
         val existing = engine
         val currentKey = loadedKey
         if (existing != null && existing.isInitialized() && currentKey != null &&
+            currentKey.allowSpeculative == effectiveSpec &&
             canReuseLoadedEngine(
                 loadedPath = currentKey.modelPath,
                 loadedAccelerator = currentKey.accelerator,
@@ -303,7 +319,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             return existing
         }
 
-        val desired = LoadedKey(modelFile.absolutePath, accelerator, needVision)
+        val desired = LoadedKey(modelFile.absolutePath, accelerator, needVision, effectiveSpec)
         runCatching { existing?.close() }
         engine = null
         loadedKey = null
@@ -323,22 +339,28 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         )
 
         // Speculative Decoding ADAPTIVE con lenience=1.0f: cero pérdida de precisión matemática.
-        // Si el modelo/backend no soporta especulación, cae automáticamente al mismo backend sin ella.
-        val specAdaptive = SpeculativeDecodingConfig(
-            mode = SpeculativeDecodingMode.ADAPTIVE,
-            lenience = 1.0f
-        )
+        // Si el modelo/backend no soporta especulación o fue desactivado por truncado, cae al backend estándar.
+        val specAdaptive = if (effectiveSpec) {
+            SpeculativeDecodingConfig(
+                mode = SpeculativeDecodingMode.ADAPTIVE,
+                lenience = 1.0f
+            )
+        } else {
+            null
+        }
 
         val attempts = mutableListOf<BackendAttempt>()
         when (accelerator) {
             AcceleratorPreference.AUTO -> {
                 if (hasNpuWeights) {
-                    attempts += BackendAttempt(
-                        Backend.NPU(context.applicationInfo.nativeLibraryDir),
-                        ActivationDataType.FLOAT16,
-                        specAdaptive,
-                        "NPU + Spec"
-                    )
+                    if (specAdaptive != null) {
+                        attempts += BackendAttempt(
+                            Backend.NPU(context.applicationInfo.nativeLibraryDir),
+                            ActivationDataType.FLOAT16,
+                            specAdaptive,
+                            "NPU + Spec"
+                        )
+                    }
                     attempts += BackendAttempt(
                         Backend.NPU(context.applicationInfo.nativeLibraryDir),
                         ActivationDataType.FLOAT16,
@@ -346,21 +368,29 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                         "NPU"
                     )
                 }
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                if (specAdaptive != null) {
+                    attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                }
                 attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
                 attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                if (specAdaptive != null) {
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                }
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
             }
             AcceleratorPreference.GPU -> {
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                if (specAdaptive != null) {
+                    attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                }
                 attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
                 attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU fallback (${bigCoreThreads}h)")
             }
             AcceleratorPreference.CPU -> {
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                if (specAdaptive != null) {
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                }
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
             }

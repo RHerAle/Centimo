@@ -802,6 +802,12 @@ fun SettingsAiDriveScreen(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
+                                if (report.nativeGpuBackend.isNotBlank()) {
+                                    Text(
+                                        "• GPU Vulkan nativa: ${report.nativeGpuBackend}",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
                                 if (report.thermalStart.isNotBlank()) {
                                     val thermalLine = if (report.thermalEnd.isNotBlank() && report.thermalEnd != report.thermalStart) {
                                         "• Estado térmico: ${report.thermalStart} → ${report.thermalEnd}"
@@ -822,6 +828,14 @@ fun SettingsAiDriveScreen(
                                         report.backendResults.forEach { b ->
                                             val line = if (b.isSuccess) {
                                                 val extras = buildList {
+                                                    if (b.decodeTokens > 0) add("${b.decodeTokens} tok")
+                                                    if (b.expectedItemsCount > 0 && b.validItemsCount >= 0) {
+                                                        if (b.validItemsCount >= b.expectedItemsCount) {
+                                                            add("${b.validItemsCount}/${b.expectedItemsCount} OK")
+                                                        } else {
+                                                            add("⚠ JSON ${b.validItemsCount}/${b.expectedItemsCount}")
+                                                        }
+                                                    }
                                                     if (b.kvReused) add("0-Prefill")
                                                     if (b.specAccepted > 0) add("+${b.specAccepted} spec")
                                                 }.joinToString(" · ")

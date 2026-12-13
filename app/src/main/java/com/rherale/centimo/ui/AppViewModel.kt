@@ -1175,6 +1175,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setAccelerator(pref: AcceleratorPreference) {
         viewModelScope.launch {
             aiEngine.release()
+            llamaEngine.release()
             settingsStore.setAccelerator(pref)
         }
     }
@@ -1450,7 +1451,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         modelFile = modelFile,
                         spec = spec,
                         systemInstruction = NutritionInsightPrompts.SYSTEM_PROMPT,
-                        userPrompt = prompt
+                        userPrompt = prompt,
+                        accelerator = s.accelerator
                     )
                 } else {
                     aiEngine.generateStructuredText(

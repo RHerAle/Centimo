@@ -274,7 +274,7 @@ class ReceiptAnalysisCoordinator(
             )
             val enrichRun = runCatching {
                 val res = if (useLlamaCpp) {
-                    llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt)
+                    llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt, accelerator)
                 } else {
                     aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
                 }
@@ -284,7 +284,22 @@ class ReceiptAnalysisCoordinator(
                     analysisEngine = "${spec.id}-turbo-texto",
                     categoryRules = categoryRules
                 )
-            }.getOrNull()
+            }.getOrNull() ?: if (!useLlamaCpp && aiEngine.isSpeculativeActive) {
+                // Protección automática: si SpeculativeDecodingMode.ADAPTIVE truncó el JSON,
+                // desactivamos Speculative durante la sesión y reintentamos en FP16 estándar.
+                aiEngine.disableSpeculativeForSession()
+                runCatching {
+                    val res = aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt, allowSpeculative = false)
+                    ReceiptJsonParser.applyEnrichmentJson(
+                        baseReceipt = deterministic,
+                        jsonText = res.text,
+                        analysisEngine = "${spec.id}-turbo-texto",
+                        categoryRules = categoryRules
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
             if (enrichRun != null) {
                 return enrichRun
             }
@@ -292,7 +307,7 @@ class ReceiptAnalysisCoordinator(
 
         // Paso 1 completo: OCR espacial + IA de texto (cuando hay descuadre real o faltan artículos)
         val textJson = if (useLlamaCpp) {
-            llamaEngine!!.analyzeTextOnly(modelFile, spec, ocrText)
+            llamaEngine.analyzeTextOnly(modelFile, spec, ocrText, accelerator)
         } else {
             aiEngine.analyzeTextOnly(modelFile, spec, accelerator, ocrText)
         }
@@ -363,7 +378,7 @@ class ReceiptAnalysisCoordinator(
         val useLlamaCpp = spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null
         return try {
             val res = if (useLlamaCpp) {
-                llamaEngine!!.enrichMultiTicketBatch(modelFile, spec, multiPrompt)
+                llamaEngine.enrichMultiTicketBatch(modelFile, spec, multiPrompt, accelerator)
             } else {
                 aiEngine.enrichMultiTicketBatch(modelFile, spec, accelerator, multiPrompt)
             }

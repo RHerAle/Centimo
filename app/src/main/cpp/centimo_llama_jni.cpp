@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <llama.h>
+#include <ggml-backend.h>
 #include <ggml-cpu.h>
 #if defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
@@ -258,8 +259,31 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGetCpuFeatures(JNIEnv * env, jc
 #ifdef GGML_USE_CPU_REPACK
     feat += "Repack ";
 #endif
+#ifdef GGML_USE_VULKAN
+    feat += "Vulkan ";
+#endif
     if (!feat.empty() && feat.back() == ' ') feat.pop_back();
     return env->NewStringUTF(feat.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_rherale_centimo_ai_LlamaCppNative_nativeGetGpuBackendInfo(JNIEnv * env, jclass) {
+    std::call_once(g_backend_once, []() {
+        llama_backend_init();
+    });
+    const size_t n = ggml_backend_dev_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (!dev) continue;
+        const auto type = ggml_backend_dev_type(dev);
+        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            const char * desc = ggml_backend_dev_description(dev);
+            const char * name = ggml_backend_dev_name(dev);
+            std::string label = desc && desc[0] ? std::string(desc) : (name ? std::string(name) : "Vulkan GPU");
+            return env->NewStringUTF(label.c_str());
+        }
+    }
+    return env->NewStringUTF("");
 }
 
 JNIEXPORT jlong JNICALL
@@ -268,7 +292,8 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
     jclass,
     jstring jModelPath,
     jint nCtx,
-    jint nThreads
+    jint nThreads,
+    jint nGpuLayers
 ) {
     std::call_once(g_backend_once, []() {
         llama_backend_init();
@@ -279,7 +304,7 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
     env->ReleaseStringUTFChars(jModelPath, path_c);
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;
+    mparams.n_gpu_layers = std::max<int32_t>(0, nGpuLayers);
 
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) {

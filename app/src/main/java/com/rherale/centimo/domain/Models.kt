@@ -134,6 +134,12 @@ data class Receipt(
     val monthKey: String
         get() = if (dateIso.length >= 7) dateIso.substring(0, 7) else "Sin fecha"
 
+    val isAnalyzedByAi: Boolean
+        get() = analysisEngine.endsWith("-texto") || analysisEngine.endsWith("-vision")
+
+    val isPendingAiAnalysis: Boolean
+        get() = !isAnalyzedByAi && analysisEngine != "manual"
+
     val fullLocationLabel: String
         get() {
             val parts = mutableListOf<String>()

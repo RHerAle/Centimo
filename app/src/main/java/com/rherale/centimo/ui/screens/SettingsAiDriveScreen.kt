@@ -121,6 +121,7 @@ fun SettingsAiDriveScreen(
     onSetAnalysisMode: (AnalysisMode) -> Unit,
     onSetAccelerator: (AcceleratorPreference) -> Unit,
     onCleanAndRecategorizeAll: () -> Unit = {},
+    onReanalyzePendingWithAi: () -> Unit = {},
     onReanalyzeAllWithAi: () -> Unit,
     onSetNutritionLookupEnabled: (Boolean) -> Unit = {},
     onEnrichAllNutrition: () -> Unit = {},
@@ -183,7 +184,8 @@ fun SettingsAiDriveScreen(
     }
     val syncedLocalCount = syncedLocalStats.first
     val syncedLocalMb = syncedLocalStats.second
-    val heuristicCount = remember(receipts) { receipts.count { it.analysisEngine == "ocr-heuristico" } }
+    val pendingAiCount = remember(receipts) { receipts.count { it.isPendingAiAnalysis } }
+    val analyzedByAiCount = remember(receipts) { receipts.count { it.isAnalyzedByAi } }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -521,11 +523,25 @@ fun SettingsAiDriveScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Re-procesamiento y limpieza masiva", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Tienes ${receipts.size} facturas guardadas ($heuristicCount con parser básico). Limpia errores de OCR/categorías en segundos o re-analízalas con IA.",
+                            "Tienes ${receipts.size} facturas ($analyzedByAiCount analizadas con IA · $pendingAiCount pendientes sin IA).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
+                            onClick = onReanalyzePendingWithAi,
+                            enabled = pendingAiCount > 0,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (pendingAiCount > 0) "Analizar solo pendientes con IA ($pendingAiCount)"
+                                else "Todas las facturas ya tienen IA",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
                             onClick = onCleanAndRecategorizeAll,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -533,13 +549,11 @@ fun SettingsAiDriveScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Limpiar y re-clasificar todas (rápido)")
                         }
-                        OutlinedButton(
+                        TextButton(
                             onClick = onReanalyzeAllWithAi,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Re-analizar todas las facturas con IA")
+                            Text("Re-analizar todas desde cero con IA (${receipts.size})")
                         }
                         if (categoryRules.isNotEmpty()) {
                             Text(

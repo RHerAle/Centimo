@@ -298,4 +298,21 @@ class PersonalDictionaryAndBenchmarkTest {
         assertEquals("Pluma ibérica de cerdo", parsed.items[1].normalizedName)
         assertEquals(4.40, parsed.items[1].totalPrice, 0.001)
     }
+
+    @Test
+    fun `pending AI filter distinguishes OCR tickets from AI and manual tickets`() {
+        val ocrHeur = Receipt(merchantName = "Consum", analysisEngine = "ocr-heuristico")
+        val ocrVerif = Receipt(merchantName = "Mercadona", analysisEngine = "ocr-verificado")
+        val paddle = Receipt(merchantName = "Lidl", analysisEngine = "paddleocr-verificado")
+        val gemmaText = Receipt(merchantName = "Consum", analysisEngine = "gemma-4-e4b-texto")
+        val gemmaVision = Receipt(merchantName = "Alcampo", analysisEngine = "gemma-4-e4b-vision")
+        val manual = Receipt(merchantName = "Bar", analysisEngine = "manual")
+
+        assertTrue(ocrHeur.isPendingAiAnalysis)
+        assertTrue(ocrVerif.isPendingAiAnalysis)
+        assertTrue(paddle.isPendingAiAnalysis)
+        assertTrue(gemmaText.isAnalyzedByAi && !gemmaText.isPendingAiAnalysis)
+        assertTrue(gemmaVision.isAnalyzedByAi && !gemmaVision.isPendingAiAnalysis)
+        assertTrue(!manual.isAnalyzedByAi && !manual.isPendingAiAnalysis)
+    }
 }

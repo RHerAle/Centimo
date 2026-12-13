@@ -922,16 +922,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reanalyzePendingWithActiveAi() {
+        reanalyzeWithActiveAi(onlyPendingAi = true)
+    }
+
     fun reanalyzeAllWithActiveAi() {
+        reanalyzeWithActiveAi(onlyPendingAi = false)
+    }
+
+    private fun reanalyzeWithActiveAi(onlyPendingAi: Boolean) {
         val s = settings.value
         val spec = AiModelCatalog.byId(s.activeModelId)
         if (modelManager.downloadedFileFor(spec.id) == null) {
             _statusMessage.value = "Descarga primero ${spec.displayName} en Hugging Face para re-analizar con IA."
             return
         }
-        val list = receipts.value
-        if (list.isEmpty()) {
+        val all = receipts.value
+        if (all.isEmpty()) {
             _statusMessage.value = "No hay facturas guardadas todavía."
+            return
+        }
+        val list = if (onlyPendingAi) all.filter { it.isPendingAiAnalysis } else all
+        if (list.isEmpty()) {
+            _statusMessage.value = "Todas tus facturas ya han sido analizadas con IA."
             return
         }
 
@@ -943,10 +956,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var review = 0
             var failed = 0
             var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
+            val titlePrefix = if (onlyPendingAi) "Analizando pendientes con" else "Re-analizando con"
             list.forEachIndexed { idx, r ->
                 _batchProgress.value = BatchProgress(
                     isRunning = true,
-                    title = "Re-analizando con ${spec.displayName}",
+                    title = "$titlePrefix ${spec.displayName}",
                     current = idx + 1,
                     total = total,
                     importedCount = updated,

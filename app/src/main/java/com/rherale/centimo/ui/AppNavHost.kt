@@ -523,6 +523,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onSetAnalysisMode = { viewModel.setAnalysisMode(it) },
                     onSetAccelerator = { viewModel.setAccelerator(it) },
                     onCleanAndRecategorizeAll = { viewModel.cleanAndRecategorizeAllReceipts() },
+                    onReanalyzePendingWithAi = { viewModel.reanalyzePendingWithActiveAi() },
                     onReanalyzeAllWithAi = { viewModel.reanalyzeAllWithActiveAi() },
                     onSetNutritionLookupEnabled = { viewModel.setNutritionLookupEnabled(it) },
                     onEnrichAllNutrition = { viewModel.enrichAllPendingNutrition() },

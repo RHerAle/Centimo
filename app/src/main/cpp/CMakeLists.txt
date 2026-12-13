@@ -45,8 +45,7 @@ target_compile_definitions(centimo_native PRIVATE
 
 target_compile_options(centimo_native PRIVATE
     -O3
-    -fno-exceptions
-    -fno-rtti
+    -fexceptions
     -fvisibility=hidden
     -Wno-deprecated-declarations
 )

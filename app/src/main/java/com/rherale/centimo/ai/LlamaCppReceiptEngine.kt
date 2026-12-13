@@ -26,6 +26,8 @@ class LlamaCppReceiptEngine(private val context: Context) {
     private var loadedModelPath: String? = null
     private var loadedGpuLayers: Int = -1
     private var lastLoadTimeSec: Double = 0.0
+    @Volatile
+    private var vulkanDisabledForSession: Boolean = false
 
     var activeBackendLabel: String = "llama.cpp KleidiAI (en espera)"
         private set
@@ -130,11 +132,41 @@ class LlamaCppReceiptEngine(private val context: Context) {
                     maxTokens = maxTokens,
                     useSpeculativeLookup = useSpeculativeLookup
                 )
-                val parsed = parseNativeResultJson(
-                    rawJson = rawJson,
-                    backendLabel = activeBackendLabel,
-                    initTimeSec = lastLoadTimeSec
-                )
+                val parsed = try {
+                    parseNativeResultJson(
+                        rawJson = rawJson,
+                        backendLabel = activeBackendLabel,
+                        initTimeSec = lastLoadTimeSec
+                    )
+                } catch (e: IllegalStateException) {
+                    val isVulkanCrash = loadedGpuLayers > 0 && (
+                        e.message?.contains("DeviceLost", ignoreCase = true) == true ||
+                            e.message?.contains("vk::", ignoreCase = true) == true ||
+                            e.message?.contains("Vulkan", ignoreCase = true) == true
+                        )
+                    if (isVulkanCrash && accelerator == AcceleratorPreference.AUTO) {
+                        vulkanDisabledForSession = true
+                        releaseLocked()
+                        val cpuPtr = ensureLoadedLocked(modelFile, spec, AcceleratorPreference.CPU)
+                        val retryJson = LlamaCppNative.nativeGenerate(
+                            handlePtr = cpuPtr,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            maxTokens = maxTokens,
+                            useSpeculativeLookup = useSpeculativeLookup
+                        )
+                        parseNativeResultJson(
+                            rawJson = retryJson,
+                            backendLabel = activeBackendLabel,
+                            initTimeSec = lastLoadTimeSec
+                        )
+                    } else {
+                        if (isVulkanCrash) {
+                            releaseLocked()
+                        }
+                        throw e
+                    }
+                }
                 lastLoadTimeSec = 0.0
                 lastMetrics = parsed
                 lastError = null
@@ -150,7 +182,9 @@ class LlamaCppReceiptEngine(private val context: Context) {
     ): Long {
         val path = modelFile.absolutePath
         val gpuInfo = LlamaCppNative.safeGpuBackendInfo()
-        val wantGpu = accelerator != AcceleratorPreference.CPU && gpuInfo.isNotBlank()
+        val wantGpu = accelerator != AcceleratorPreference.CPU &&
+            gpuInfo.isNotBlank() &&
+            !(accelerator == AcceleratorPreference.AUTO && vulkanDisabledForSession)
         val desiredGpuLayers = if (wantGpu) 99 else 0
 
         if (handlePtr != 0L && loadedModelPath == path && loadedGpuLayers == desiredGpuLayers) {

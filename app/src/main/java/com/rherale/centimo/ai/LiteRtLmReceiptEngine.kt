@@ -360,7 +360,6 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                 ExperimentalFlags.enableBenchmark = true
                 ExperimentalFlags.enableConversationConstrainedDecoding = false
                 ExperimentalFlags.visualTokenBudget = 256
-                ExperimentalFlags.enableYnnpack = true
                 ExperimentalFlags.enableNeonForNpuGreedySampling = true
                 ExperimentalFlags.useHwCacheUpdateForNpu = true
             }

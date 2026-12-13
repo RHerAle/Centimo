@@ -7,7 +7,6 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.ResponseFormat
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.rherale.centimo.domain.AcceleratorPreference
@@ -29,8 +28,9 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private val mutex = Mutex()
     private var engine: Engine? = null
     private var loadedKey: LoadedKey? = null
-    private var strictJsonSupported: Boolean = true
-    var activeBackendLabel: String = "Sin cargar"
+    var activeBackendLabel: String = "OCR espacial (IA en espera)"
+        private set
+    var lastError: String? = null
         private set
 
     suspend fun analyzeTextOnly(
@@ -92,8 +92,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             runConversation(
                 activeEngine = activeEngine,
                 contents = Contents.of(userPrompt),
-                systemPrompt = systemPrompt,
-                jsonSchema = jsonSchema
+                systemPrompt = systemPrompt
             )
         }
     }
@@ -103,48 +102,25 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             runCatching { engine?.close() }
             engine = null
             loadedKey = null
-            activeBackendLabel = "Sin cargar"
+            activeBackendLabel = "OCR espacial (IA en espera)"
         }
     }
 
     private fun runConversation(
         activeEngine: Engine,
         contents: Contents,
-        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT,
-        jsonSchema: String = ReceiptPrompts.RECEIPT_JSON_SCHEMA
+        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT
     ): String {
+        // Desactivamos constrained decoding (XGrammar sobre vocabulario 256k de Gemma 4
+        // bloquea o ralentiza minutos en móvil); ReceiptJsonParser ya extrae JSON limpio.
         val convConfig = ConversationConfig(
             systemInstruction = Contents.of(systemPrompt),
             samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
-            maxOutputToken = 2048,
-            thinkingConfig = ThinkingConfig(enableThinking = false),
-            enableResponseFormat = true
-        )
-
-        if (strictJsonSupported) {
-            try {
-                return activeEngine.createConversation(convConfig).use { conversation ->
-                    val response = conversation.sendMessage(
-                        contents = contents,
-                        responseFormat = ResponseFormat.json(jsonSchema)
-                    )
-                    extractMessageText(response)
-                }
-            } catch (_: Throwable) {
-                // Recordamos que este modelo/backend no soporta gramática JSON estricta
-                // para no malgastar un intento fallido en los siguientes tickets.
-                strictJsonSupported = false
-            }
-        }
-
-        val fallbackConfig = ConversationConfig(
-            systemInstruction = Contents.of(systemPrompt),
-            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
-            maxOutputToken = 2048,
+            maxOutputToken = 1024,
             thinkingConfig = ThinkingConfig(enableThinking = false),
             enableResponseFormat = false
         )
-        return activeEngine.createConversation(fallbackConfig).use { conversation ->
+        return activeEngine.createConversation(convConfig).use { conversation ->
             val response = conversation.sendMessage(contents = contents)
             extractMessageText(response)
         }
@@ -183,23 +159,23 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         runCatching { existing?.close() }
         engine = null
         loadedKey = null
-        strictJsonSupported = true
 
+        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
         val attempts: List<Pair<Backend, String>> = when (accelerator) {
             AcceleratorPreference.GPU -> listOf(
                 Backend.GPU() to "GPU",
-                Backend.CPU(threadCount = 4) to "CPU (fallback)"
+                Backend.CPU(threadCount = cpuThreads) to "CPU (fallback)"
             )
             AcceleratorPreference.CPU -> listOf(
-                Backend.CPU(threadCount = 4) to "CPU"
+                Backend.CPU(threadCount = cpuThreads) to "CPU"
             )
             AcceleratorPreference.AUTO -> listOf(
                 Backend.GPU() to "GPU",
-                Backend.CPU(threadCount = 4) to "CPU"
+                Backend.CPU(threadCount = cpuThreads) to "CPU"
             )
         }
 
-        var lastError: Throwable? = null
+        var initError: Throwable? = null
         for ((backend, label) in attempts) {
             try {
                 val visionBackend = if (needVision) backend else null
@@ -207,22 +183,24 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                     modelPath = modelFile.absolutePath,
                     backend = backend,
                     visionBackend = visionBackend,
-                    maxNumTokens = 4096,
+                    maxNumTokens = 2048,
                     cacheDir = context.cacheDir.path
                 )
                 val newEngine = Engine(config)
                 newEngine.initialize()
                 engine = newEngine
                 loadedKey = desired
+                lastError = null
                 activeBackendLabel = if (needVision) "$label · Visión" else "$label · Texto"
                 return newEngine
             } catch (t: Throwable) {
-                lastError = t
+                initError = t
+                lastError = t.message ?: t.javaClass.simpleName
             }
         }
         throw IllegalStateException(
-            "No se pudo inicializar LiteRT-LM (${spec.displayName}): ${lastError?.message}",
-            lastError
+            "No se pudo inicializar LiteRT-LM (${spec.displayName}): ${initError?.message}",
+            initError
         )
     }
 

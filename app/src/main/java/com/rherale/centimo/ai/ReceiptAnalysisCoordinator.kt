@@ -8,6 +8,7 @@ import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.Receipt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,7 +26,11 @@ class ReceiptAnalysisCoordinator(
     private val receiptsDir = File(context.filesDir, "receipts").apply { mkdirs() }
 
     @Volatile
-    var lastRunEngineLabel: String = "OCR rápido"
+    var lastRunEngineLabel: String = "OCR espacial (IA en espera)"
+        private set
+
+    @Volatile
+    var lastAiFailureReason: String? = null
         private set
 
     fun currentBackendLabel(): String = aiEngine.activeBackendLabel
@@ -61,8 +66,11 @@ class ReceiptAnalysisCoordinator(
         categoryRules: List<CategoryRule>,
         forceMode: AnalysisMode? = null,
         cachedOcrText: String? = null,
-        bypassFastPath: Boolean = false
+        bypassFastPath: Boolean = false,
+        allowVisionEscalation: Boolean = true,
+        skipLlm: Boolean = false
     ): Receipt {
+        lastAiFailureReason = null
         val ocrText = cachedOcrText?.takeIf { it.isNotBlank() }
             ?: ocrEngine.recognizeFile(imageFile)
 
@@ -72,6 +80,13 @@ class ReceiptAnalysisCoordinator(
             imageSha256 = imageSha256,
             categoryRules = categoryRules
         )
+
+        if (skipLlm) {
+            lastRunEngineLabel = if (!deterministic.needsReview) "OCR rápido verificado" else "OCR rápido"
+            return deterministic.copy(
+                analysisEngine = if (!deterministic.needsReview) "ocr-verificado" else "ocr-heuristico"
+            )
+        }
 
         val effectiveMode = forceMode ?: analysisMode
         if (shouldUseDeterministicFastPath(deterministic, effectiveMode, forceMode, bypassFastPath)) {
@@ -92,7 +107,8 @@ class ReceiptAnalysisCoordinator(
                     spec = spec,
                     mode = effectiveMode,
                     accelerator = accelerator,
-                    categoryRules = categoryRules
+                    categoryRules = categoryRules,
+                    allowVisionEscalation = allowVisionEscalation
                 )
                 lastRunEngineLabel = aiEngine.activeBackendLabel
                 if (aiReceipt != null) {
@@ -100,13 +116,22 @@ class ReceiptAnalysisCoordinator(
                         return deterministic.copy(analysisEngine = "ocr-verificado")
                     }
                     return aiReceipt
+                } else {
+                    lastAiFailureReason = "JSON IA inválido"
                 }
-            } catch (_: Throwable) {
-                // Respaldo determinista si falla el modelo local
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastAiFailureReason = t.message?.take(60) ?: t.javaClass.simpleName
             }
         }
 
-        lastRunEngineLabel = "OCR heurístico"
+        val failReason = lastAiFailureReason
+        lastRunEngineLabel = if (failReason != null) {
+            "OCR (IA falló: ${failReason.take(36)})"
+        } else {
+            "OCR heurístico"
+        }
         return deterministic
     }
 
@@ -118,7 +143,8 @@ class ReceiptAnalysisCoordinator(
         spec: AiModelSpec,
         mode: AnalysisMode,
         accelerator: AcceleratorPreference,
-        categoryRules: List<CategoryRule>
+        categoryRules: List<CategoryRule>,
+        allowVisionEscalation: Boolean = true
     ): Receipt? {
         val shouldUseVisionDirectly = mode == AnalysisMode.VISION_PLUS_OCR && spec.supportsVision
         if (shouldUseVisionDirectly) {
@@ -146,8 +172,8 @@ class ReceiptAnalysisCoordinator(
         )
 
         // Paso 2 (Híbrido): si hay discrepancia aritmética o faltan artículos y el modelo soporta visión,
-        // escalar automáticamente a visión multimodal + OCR
-        if (mode == AnalysisMode.HYBRID_SMART && spec.supportsVision && firstPass.needsReview) {
+        // escalar automáticamente a visión multimodal + OCR (desactivado en lotes grandes para no bloquear)
+        if (allowVisionEscalation && mode == AnalysisMode.HYBRID_SMART && spec.supportsVision && firstPass.needsReview) {
             return runCatching {
                 val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
                 val visionJson = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)

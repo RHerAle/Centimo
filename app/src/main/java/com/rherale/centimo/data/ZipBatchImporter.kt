@@ -8,12 +8,14 @@ import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.BatchProgress
 import com.rherale.centimo.export.LocalShareExporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 class ZipBatchImporter(
@@ -35,7 +37,8 @@ class ZipBatchImporter(
         zipUri: Uri,
         activeModelId: String,
         analysisMode: AnalysisMode,
-        accelerator: AcceleratorPreference
+        accelerator: AcceleratorPreference,
+        skipLlmFlag: AtomicBoolean = AtomicBoolean(false)
     ): Flow<BatchProgress> = flow {
         emit(
             BatchProgress(
@@ -172,7 +175,11 @@ class ZipBatchImporter(
         var imported = 0
         var reviewNeeded = 0
         var failed = 0
-        var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
+        var lastEngineStatus = if (skipLlmFlag.get()) {
+            "Motor: OCR rápido"
+        } else {
+            "Motor: ${coordinator.currentBackendLabel()}"
+        }
 
         filteredStaged.forEachIndexed { idx, item ->
             emit(
@@ -199,15 +206,28 @@ class ZipBatchImporter(
                     activeModelId = activeModelId,
                     analysisMode = analysisMode,
                     accelerator = accelerator,
-                    categoryRules = rules
+                    categoryRules = rules,
+                    allowVisionEscalation = false,
+                    skipLlm = skipLlmFlag.get()
                 )
                 val sec = (System.currentTimeMillis() - t0) / 1000.0
-                lastEngineStatus = String.format(
-                    Locale.forLanguageTag("es-ES"),
-                    "Motor: %s (%.1f s/ticket)",
-                    coordinator.lastRunEngineLabel,
-                    sec
-                )
+                val aiFailure = coordinator.lastAiFailureReason
+                val llmTooSlow = !skipLlmFlag.get() && sec > BATCH_LLM_MAX_SECONDS &&
+                    coordinator.lastRunEngineLabel != "OCR rápido verificado" &&
+                    coordinator.lastRunEngineLabel != "OCR rápido"
+                lastEngineStatus = if (!skipLlmFlag.get() && (aiFailure != null || llmTooSlow)) {
+                    skipLlmFlag.set(true)
+                    val pauseReason = aiFailure?.take(32)
+                        ?: String.format(Locale.forLanguageTag("es-ES"), "IA lenta (%.0fs)", sec)
+                    "Motor: OCR rápido (IA pausada: $pauseReason)"
+                } else {
+                    String.format(
+                        Locale.forLanguageTag("es-ES"),
+                        "Motor: %s (%.1f s/ticket)",
+                        coordinator.lastRunEngineLabel,
+                        sec
+                    )
+                }
                 val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                 if (logicalDup != null) {
                     item.file.delete()
@@ -217,6 +237,8 @@ class ZipBatchImporter(
                     imported++
                     if (receipt.needsReview) reviewNeeded++
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 failed++
             }
@@ -243,4 +265,8 @@ class ZipBatchImporter(
             )
         )
     }.flowOn(Dispatchers.IO)
+
+    companion object {
+        const val BATCH_LLM_MAX_SECONDS = 45.0
+    }
 }

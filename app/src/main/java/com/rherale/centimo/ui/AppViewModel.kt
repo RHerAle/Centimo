@@ -62,6 +62,7 @@ import com.rherale.centimo.update.AppUpdateManager
 import com.rherale.centimo.update.ReleaseInfo
 import com.rherale.centimo.update.UpdateCheckResult
 import com.rherale.centimo.update.UpdateUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +78,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -171,6 +173,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val loadingDrivePhotoReceiptId: StateFlow<Long?> = _loadingDrivePhotoReceiptId.asStateFlow()
 
     private var otaDownloadJob: Job? = null
+    private var batchJob: Job? = null
+    private val batchSkipLlmFlag = AtomicBoolean(false)
     private var lastAccessToken: String? = null
     private var pendingOAuthSyncPhotos: Boolean = true
     private var pendingPhotoLoadReceipt: Receipt? = null
@@ -197,6 +201,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissBatchProgress() {
         if (!_batchProgress.value.isRunning) {
             _batchProgress.value = BatchProgress()
+        }
+    }
+
+    fun cancelBatchImport() {
+        batchJob?.cancel()
+        batchJob = null
+        _batchProgress.value = BatchProgress()
+        _statusMessage.value = "Importación cancelada."
+    }
+
+    fun switchBatchToFastOcrOnly() {
+        batchSkipLlmFlag.set(true)
+        val current = _batchProgress.value
+        if (current.isRunning) {
+            _batchProgress.value = current.copy(
+                engineStatusLabel = "Cambiando a OCR rápido (próximo ticket)..."
+            )
         }
     }
 
@@ -256,7 +277,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             scanSingleImageUri(uris.first())
             return
         }
-        viewModelScope.launch {
+        batchJob?.cancel()
+        batchSkipLlmFlag.set(false)
+        batchJob = viewModelScope.launch {
             val total = uris.size
             var imported = 0
             var skipped = 0
@@ -291,15 +314,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             activeModelId = s.activeModelId,
                             analysisMode = s.analysisMode,
                             accelerator = s.accelerator,
-                            categoryRules = categoryRules.value
+                            categoryRules = categoryRules.value,
+                            allowVisionEscalation = false,
+                            skipLlm = batchSkipLlmFlag.get()
                         )
                         val sec = (System.currentTimeMillis() - t0) / 1000.0
-                        lastEngineStatus = String.format(
-                            Locale.forLanguageTag("es-ES"),
-                            "Motor: %s (%.1f s/ticket)",
-                            coordinator.lastRunEngineLabel,
-                            sec
-                        )
+                        val aiFailure = coordinator.lastAiFailureReason
+                        val llmTooSlow = !batchSkipLlmFlag.get() && sec > ZipBatchImporter.BATCH_LLM_MAX_SECONDS &&
+                            coordinator.lastRunEngineLabel != "OCR rápido verificado" &&
+                            coordinator.lastRunEngineLabel != "OCR rápido"
+                        lastEngineStatus = if (!batchSkipLlmFlag.get() && (aiFailure != null || llmTooSlow)) {
+                            batchSkipLlmFlag.set(true)
+                            val pauseReason = aiFailure?.take(32)
+                                ?: String.format(Locale.forLanguageTag("es-ES"), "IA lenta (%.0fs)", sec)
+                            "Motor: OCR rápido (IA pausada: $pauseReason)"
+                        } else {
+                            String.format(
+                                Locale.forLanguageTag("es-ES"),
+                                "Motor: %s (%.1f s/ticket)",
+                                coordinator.lastRunEngineLabel,
+                                sec
+                            )
+                        }
                         val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                         if (logicalDup != null) {
                             file.delete()
@@ -310,6 +346,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             if (receipt.needsReview) review++
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Throwable) {
                     failed++
                 }
@@ -377,13 +415,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (pdfRenderer.isPdfUri(single)) importPdfUri(single) else scanSingleImageUri(single)
             return
         }
-        viewModelScope.launch {
+        batchJob?.cancel()
+        batchSkipLlmFlag.set(false)
+        batchJob = viewModelScope.launch {
             val total = uris.size
             var imported = 0
             var skipped = 0
             var review = 0
             var failed = 0
             val s = settings.value
+            var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
 
             uris.forEachIndexed { idx, uri ->
                 _batchProgress.value = BatchProgress(
@@ -395,9 +436,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     skippedDuplicates = skipped,
                     reviewNeededCount = review,
                     failedCount = failed,
-                    currentLabel = "Archivo ${idx + 1}"
+                    currentLabel = "Archivo ${idx + 1}",
+                    engineStatusLabel = lastEngineStatus
                 )
                 try {
+                    val t0 = System.currentTimeMillis()
                     val (file, sha256) = if (pdfRenderer.isPdfUri(uri)) {
                         pdfRenderer.renderPdfUriToManagedJpeg(uri)
                     } else {
@@ -413,8 +456,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             activeModelId = s.activeModelId,
                             analysisMode = s.analysisMode,
                             accelerator = s.accelerator,
-                            categoryRules = categoryRules.value
+                            categoryRules = categoryRules.value,
+                            allowVisionEscalation = false,
+                            skipLlm = batchSkipLlmFlag.get()
                         )
+                        val sec = (System.currentTimeMillis() - t0) / 1000.0
+                        val aiFailure = coordinator.lastAiFailureReason
+                        val llmTooSlow = !batchSkipLlmFlag.get() && sec > ZipBatchImporter.BATCH_LLM_MAX_SECONDS &&
+                            coordinator.lastRunEngineLabel != "OCR rápido verificado" &&
+                            coordinator.lastRunEngineLabel != "OCR rápido"
+                        lastEngineStatus = if (!batchSkipLlmFlag.get() && (aiFailure != null || llmTooSlow)) {
+                            batchSkipLlmFlag.set(true)
+                            val pauseReason = aiFailure?.take(32)
+                                ?: String.format(Locale.forLanguageTag("es-ES"), "IA lenta (%.0fs)", sec)
+                            "Motor: OCR rápido (IA pausada: $pauseReason)"
+                        } else {
+                            String.format(
+                                Locale.forLanguageTag("es-ES"),
+                                "Motor: %s (%.1f s/ticket)",
+                                coordinator.lastRunEngineLabel,
+                                sec
+                            )
+                        }
                         val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
                         if (logicalDup != null) {
                             file.delete()
@@ -425,6 +488,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             if (receipt.needsReview) review++
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Throwable) {
                     failed++
                 }
@@ -439,24 +504,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 skippedDuplicates = skipped,
                 reviewNeededCount = review,
                 failedCount = failed,
+                engineStatusLabel = lastEngineStatus,
                 completedMessage = "$imported facturas añadidas, $skipped duplicadas, $review por revisar."
             )
         }
     }
 
     fun importZipUri(uri: Uri) {
-        viewModelScope.launch {
+        batchJob?.cancel()
+        batchSkipLlmFlag.set(false)
+        batchJob = viewModelScope.launch {
             val s = settings.value
             try {
                 zipImporter.importZip(
                     zipUri = uri,
                     activeModelId = s.activeModelId,
                     analysisMode = s.analysisMode,
-                    accelerator = s.accelerator
+                    accelerator = s.accelerator,
+                    skipLlmFlag = batchSkipLlmFlag
                 ).collect { progress ->
                     _batchProgress.value = progress
                 }
                 CentimoHomeWidgetProvider.requestUpdate(getApplication())
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _batchProgress.value = BatchProgress(
                     isRunning = false,

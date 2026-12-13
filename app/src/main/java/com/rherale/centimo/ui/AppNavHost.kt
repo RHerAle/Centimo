@@ -616,7 +616,9 @@ fun AppNavHost(viewModel: AppViewModel) {
 
     BatchProgressDialog(
         progress = batchProgress,
-        onDismiss = { viewModel.dismissBatchProgress() }
+        onDismiss = { viewModel.dismissBatchProgress() },
+        onCancel = { viewModel.cancelBatchImport() },
+        onSwitchToFastOcr = { viewModel.switchBatchToFastOcrOnly() }
     )
 
     SyncProgressDialog(

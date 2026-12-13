@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -350,7 +351,9 @@ fun CategoryPickerDialog(
 @Composable
 fun BatchProgressDialog(
     progress: BatchProgress,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit = {},
+    onSwitchToFastOcr: () -> Unit = {}
 ) {
     if (!progress.isRunning && progress.completedMessage == null) return
     AlertDialog(
@@ -406,6 +409,13 @@ fun BatchProgressDialog(
         confirmButton = {
             if (!progress.isRunning) {
                 Button(onClick = onDismiss) { Text("Aceptar") }
+            } else {
+                OutlinedButton(onClick = onSwitchToFastOcr) { Text("Solo OCR rápido") }
+            }
+        },
+        dismissButton = {
+            if (progress.isRunning) {
+                TextButton(onClick = onCancel) { Text("Cancelar") }
             }
         }
     )

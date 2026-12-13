@@ -17,7 +17,7 @@
 - **Ubicación física vs sede fiscal:** distingue la tienda física real donde compraste (p. ej. `Consum 447 - V.Serpis`, `Alcampo Alboraya`, `El Corte Inglés Pintor Sorolla`) ignorando sedes sociales al pie como Silla o Madrid.
 - **Importación múltiple y por `.zip`:** escáner de documentos con cámara, galería múltiple o importación de archivos `.zip` completos omitiendo duplicados por SHA-256.
 - **Exportación Excel `.xlsx` multi-hoja nativa:** libro con 4 hojas (`Resumen` con fórmulas `SUMIF`/`COUNTIF`, `Facturas`, `Detalle_Productos` y `Ubicaciones`).
-- **Google Drive:** exportación inmediata desde el selector del sistema (`.xlsx` o `.zip` de backup) y sincronización automática con Drive API (`Centimo/` + `Fotos_Facturas/` + `Centimo_Gastos.xlsx`). Consulta [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
+- **Google Drive sin fricción:** sincronización automática mediante **Puente rápido (Google Apps Script)** en 60 segundos sin Google Cloud Console, OAuth nativo opcional, o exportación instantánea `.xlsx`/`.zip`. Consulta [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
 - **Actualizaciones OTA vía GitHub Releases:** comprueba automáticamente nuevas versiones en `RHerAle/Centimo`, descarga el `.apk` oficial por HTTPS y lanza el instalador de Android desde la app.
 
 ## Instalación

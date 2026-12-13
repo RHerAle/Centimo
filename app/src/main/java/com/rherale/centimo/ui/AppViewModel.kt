@@ -1,5 +1,6 @@
 package com.rherale.centimo.ui
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.content.IntentSender
@@ -12,6 +13,7 @@ import com.rherale.centimo.ai.MlKitOcrEngine
 import com.rherale.centimo.ai.ModelDownloadManager
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
 import com.rherale.centimo.data.AppSettings
+import com.rherale.centimo.data.DriveSyncMode
 import com.rherale.centimo.data.ReceiptDatabase
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
@@ -28,6 +30,7 @@ import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
 import com.rherale.centimo.domain.SyncProgress
+import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.drive.DriveAuthOutcome
 import com.rherale.centimo.drive.GoogleDriveAuthManager
 import com.rherale.centimo.drive.GoogleDriveSyncManager
@@ -63,7 +66,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val shareExporter = LocalShareExporter(application)
     private val driveAuth = GoogleDriveAuthManager(application)
     private val driveSync = GoogleDriveSyncManager(repository, settingsStore, shareExporter)
+    private val bridgeSync = AppsScriptDriveSyncManager(repository, settingsStore, shareExporter)
     private val updateManager = AppUpdateManager(application)
+
+    val installedSha1: String = GoogleDriveAuthManager.getSigningCertSha1(application)
 
     val receipts: StateFlow<List<Receipt>> = repository.receipts
     val categoryRules: StateFlow<List<CategoryRule>> = repository.categoryRules
@@ -107,6 +113,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.loadAll()
             refreshDownloadedModels()
+            settingsStore.ensureBridgeToken()
         }
     }
 
@@ -530,10 +537,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectAndSyncDrive() {
+    fun setDriveSyncMode(mode: DriveSyncMode) {
+        viewModelScope.launch { settingsStore.setDriveSyncMode(mode) }
+    }
+
+    fun saveDriveBridgeConfig(url: String, token: String) {
+        viewModelScope.launch {
+            settingsStore.setDriveBridgeConfig(url, token)
+            _statusMessage.value = "Configuración del puente Drive guardada."
+        }
+    }
+
+    fun syncViaAppsScriptBridge(url: String, token: String) {
+        viewModelScope.launch {
+            val resolvedToken = token.trim().ifBlank { settingsStore.ensureBridgeToken() }
+            settingsStore.setDriveBridgeConfig(url, resolvedToken)
+            bridgeSync.syncAll(url, resolvedToken).collect { progress ->
+                _syncProgress.value = progress
+            }
+        }
+    }
+
+    fun openAppsScriptPortal() {
+        val intent = Intent(Intent.ACTION_VIEW, AppsScriptDriveSyncManager.APPS_SCRIPT_HOME_URL.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        _shareIntentEvents.tryEmit(intent)
+    }
+
+    fun syncDriveSmart(activity: Activity?, onNeedSetup: () -> Unit) {
+        val s = settings.value
+        if (s.driveSyncMode == DriveSyncMode.BRIDGE && s.driveBridgeUrl.isNotBlank()) {
+            syncViaAppsScriptBridge(s.driveBridgeUrl, s.driveBridgeToken)
+        } else if (s.driveSyncMode == DriveSyncMode.OAUTH && activity != null) {
+            connectAndSyncDrive(activity)
+        } else {
+            _statusMessage.value = "Configura el Puente rápido o OAuth en la pestaña IA y Drive."
+            onNeedSetup()
+        }
+    }
+
+    fun connectAndSyncDrive(activity: Activity) {
         viewModelScope.launch {
             _syncProgress.value = SyncProgress(isSyncing = true, stepLabel = "Conectando con Google Drive...")
-            when (val outcome = driveAuth.authorizeDrive()) {
+            when (val outcome = driveAuth.authorizeDrive(activity)) {
                 is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
                 is DriveAuthOutcome.NeedsResolution -> {
                     _syncProgress.value = SyncProgress()
@@ -546,14 +593,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun handleDriveResolutionResult(resultCode: Int, data: Intent?) {
+    fun handleDriveResolutionResult(activity: Activity, resultCode: Int, data: Intent?) {
         viewModelScope.launch {
-            when (val outcome = driveAuth.handleAuthorizationResultIntent(resultCode, data)) {
+            when (val outcome = driveAuth.handleAuthorizationResultIntent(activity, resultCode, data)) {
                 is DriveAuthOutcome.Authorized -> runDriveSync(outcome.accessToken)
                 is DriveAuthOutcome.NeedsResolution -> _driveResolutionEvents.tryEmit(outcome.intentSender)
                 is DriveAuthOutcome.Failed -> _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
             }
         }
+    }
+
+    fun showToastMessage(msg: String) {
+        _statusMessage.value = msg
     }
 
     fun disconnectDrive() {

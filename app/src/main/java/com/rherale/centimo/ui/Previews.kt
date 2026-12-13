@@ -194,6 +194,7 @@ fun PreviewSettingsLight() {
             downloadedModelIds = setOf("gemma-4-e4b"),
             downloadState = DownloadState(),
             updateUiState = UpdateUiState(),
+            installedSha1 = "39:F3:46:20:D0:2C:5A:3B:77:0E:F6:7F:DA:F4:96:31:28:85:68:DA",
             onDownloadModel = {},
             onCancelDownload = {},
             onDeleteModel = {},
@@ -205,8 +206,12 @@ fun PreviewSettingsLight() {
             onSaveExcelDocument = {},
             onShareExcel = {},
             onShareBackupZip = {},
+            onSetDriveSyncMode = {},
+            onSyncViaBridge = { _, _ -> },
+            onOpenAppsScriptPortal = {},
             onConnectAndSyncDrive = {},
             onDisconnectDrive = {},
+            onShowMessage = {},
             onCheckUpdates = {},
             onOpenGitHubReleases = {}
         )

@@ -1,5 +1,7 @@
 package com.rherale.centimo.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,11 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
@@ -39,11 +43,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,10 +60,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rherale.centimo.BuildConfig
 import com.rherale.centimo.data.AppSettings
+import com.rherale.centimo.data.DriveSyncMode
 import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
@@ -62,6 +74,7 @@ import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.ui.Formatters
 import com.rherale.centimo.update.UpdateUiState
 import java.util.Locale
@@ -74,6 +87,7 @@ fun SettingsAiDriveScreen(
     downloadedModelIds: Set<String>,
     downloadState: DownloadState,
     updateUiState: UpdateUiState,
+    installedSha1: String,
     onDownloadModel: (AiModelSpec) -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModel: (AiModelSpec) -> Unit,
@@ -85,13 +99,32 @@ fun SettingsAiDriveScreen(
     onSaveExcelDocument: () -> Unit,
     onShareExcel: () -> Unit,
     onShareBackupZip: () -> Unit,
+    onSetDriveSyncMode: (DriveSyncMode) -> Unit,
+    onSyncViaBridge: (String, String) -> Unit,
+    onOpenAppsScriptPortal: () -> Unit,
     onConnectAndSyncDrive: () -> Unit,
     onDisconnectDrive: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenGitHubReleases: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showDriveHelp by remember { mutableStateOf(false) }
+    var bridgeUrlInput by remember(settings.driveBridgeUrl) { mutableStateOf(settings.driveBridgeUrl) }
+    var bridgeTokenInput by remember(settings.driveBridgeToken) { mutableStateOf(settings.driveBridgeToken) }
+
+    LaunchedEffect(settings.driveBridgeToken) {
+        if (bridgeTokenInput.isBlank() && settings.driveBridgeToken.isNotBlank()) {
+            bridgeTokenInput = settings.driveBridgeToken
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String, toast: String) {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        onShowMessage(toast)
+    }
 
     val unsyncedCount = remember(receipts) { receipts.count { it.drivePhotoFileId.isNullOrBlank() } }
     val heuristicCount = remember(receipts) { receipts.count { it.analysisEngine == "ocr-heuristico" } }
@@ -130,23 +163,138 @@ fun SettingsAiDriveScreen(
                         if (settings.driveConnected) {
                             "Conectado a carpeta Centimo/ · Última sincronización: ${Formatters.timestamp(settings.lastDriveSyncAt)} · Fotos pendientes: $unsyncedCount"
                         } else {
-                            "Genera el Excel multi-hoja al instante o conecta Google Drive para subir automáticamente las fotos y actualizar Centimo_Gastos.xlsx."
+                            "Elige exportar al instante o sincronizar automáticamente tus fotos y Centimo_Gastos.xlsx con tu Drive personal."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Button(
-                        onClick = onConnectAndSyncDrive,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.CloudSync, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (settings.driveConnected) "Sincronizar ahora con Drive ($unsyncedCount nuevas)"
-                            else "Conectar y sincronizar con Google Drive"
-                        )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = settings.driveSyncMode == DriveSyncMode.BRIDGE,
+                            onClick = { onSetDriveSyncMode(DriveSyncMode.BRIDGE) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) { Text("Puente rápido") }
+                        SegmentedButton(
+                            selected = settings.driveSyncMode == DriveSyncMode.OAUTH,
+                            onClick = { onSetDriveSyncMode(DriveSyncMode.OAUTH) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) { Text("OAuth Cloud") }
                     }
+
+                    if (settings.driveSyncMode == DriveSyncMode.BRIDGE) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Conexión personal en 60s (sin Google Cloud Console):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "1. Pulsa «Copiar script» y ábrelo en script.google.com.\n" +
+                                        "2. Pulsa Implementar → Nueva implementación → Aplicación web → Quién tiene acceso: Cualquier usuario.\n" +
+                                        "3. Pega aquí la URL (/exec) y pulsa Sincronizar.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val token = bridgeTokenInput.ifBlank { "centimo_personal" }
+                                            val code = AppsScriptDriveSyncManager.generateAppsScriptCode(token)
+                                            copyToClipboard("CentimoDriveBridge.gs", code, "Script copiado al portapapeles")
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Copiar script", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenAppsScriptPortal,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Apps Script", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = bridgeUrlInput,
+                            onValueChange = { bridgeUrlInput = it },
+                            label = { Text("URL de aplicación web (/exec)") },
+                            placeholder = { Text("https://script.google.com/macros/s/.../exec") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = bridgeTokenInput,
+                            onValueChange = { bridgeTokenInput = it },
+                            label = { Text("Clave personal (SECRET_TOKEN)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { onSyncViaBridge(bridgeUrlInput, bridgeTokenInput) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (settings.driveConnected) "Sincronizar ahora ($unsyncedCount fotos nuevas)"
+                                else "Probar y sincronizar con Drive"
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Requiere alta en Google Cloud Console:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text("Paquete: ${context.packageName}", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "SHA-1: $installedSha1",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+                                )
+                                OutlinedButton(
+                                    onClick = { copyToClipboard("Centimo SHA-1", installedSha1, "SHA-1 copiado al portapapeles") }
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copiar SHA-1")
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = onConnectAndSyncDrive,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (settings.driveConnected) "Sincronizar por OAuth ($unsyncedCount nuevas)"
+                                else "Conectar con cuenta Google (OAuth)"
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -187,7 +335,7 @@ fun SettingsAiDriveScreen(
                         TextButton(onClick = { showDriveHelp = !showDriveHelp }) {
                             Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (showDriveHelp) "Ocultar guía OAuth" else "¿Cómo activar OAuth?")
+                            Text(if (showDriveHelp) "Ocultar ayuda" else "¿Por qué falla OAuth?")
                         }
                         if (settings.driveConnected) {
                             TextButton(onClick = onDisconnectDrive) {
@@ -202,8 +350,8 @@ fun SettingsAiDriveScreen(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         ) {
                             Text(
-                                text = "1) Guardar/Compartir .xlsx funciona desde el día 1 eligiendo Drive en el menú del sistema.\n" +
-                                    "2) Para sincronización automática directa, habilita Google Drive API en Google Cloud Console con paquete com.rherale.centimo y tu huella SHA-1 (instrucciones paso a paso en GOOGLE_DRIVE_SETUP.md).",
+                                text = "• Google exige que el dueño de la app cree un proyecto y ID de cliente OAuth en Google Cloud Console para usar el inicio de sesión nativo.\n" +
+                                    "• Por eso recomendamos «Puente rápido»: copias un script de 40 líneas en tu propio script.google.com y tu móvil sube fotos y Excel directamente a tu Drive sin Google Cloud.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(12.dp)
                             )

@@ -290,10 +290,14 @@ class UiScreenshotAuditTest {
                 SettingsAiDriveScreen(
                     receipts = SamplePreviewData.sampleReceipts,
                     categoryRules = listOf(CategoryRule("PIZZA BARBACOA", ExpenseCategory.PLATOS_PREPARADOS)),
-                    settings = AppSettings(driveConnected = true, lastDriveSyncAt = 1_797_120_000_000L),
+                    settings = AppSettings(
+                        driveConnected = false,
+                        driveBridgeToken = "centimo_demo1234"
+                    ),
                     downloadedModelIds = setOf("gemma-4-e4b"),
                     downloadState = DownloadState(),
                     updateUiState = UpdateUiState(),
+                    installedSha1 = "39:F3:46:20:D0:2C:5A:3B:77:0E:F6:7F:DA:F4:96:31:28:85:68:DA",
                     onDownloadModel = {},
                     onCancelDownload = {},
                     onDeleteModel = {},
@@ -305,8 +309,12 @@ class UiScreenshotAuditTest {
                     onSaveExcelDocument = {},
                     onShareExcel = {},
                     onShareBackupZip = {},
+                    onSetDriveSyncMode = {},
+                    onSyncViaBridge = { _, _ -> },
+                    onOpenAppsScriptPortal = {},
                     onConnectAndSyncDrive = {},
                     onDisconnectDrive = {},
+                    onShowMessage = {},
                     onCheckUpdates = {},
                     onOpenGitHubReleases = {},
                     modifier = mod

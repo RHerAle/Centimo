@@ -160,7 +160,10 @@ fun AppNavHost(viewModel: AppViewModel) {
     val driveResolutionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.handleDriveResolutionResult(result.resultCode, result.data)
+        val act = context as? Activity
+        if (act != null) {
+            viewModel.handleDriveResolutionResult(act, result.resultCode, result.data)
+        }
     }
 
     fun launchCameraScan() {
@@ -318,7 +321,11 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onOpenScanSheet = { showScanSheet = true },
                     onImportZip = { zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                     onExportExcel = { viewModel.exportAndShareExcel() },
-                    onSyncDrive = { viewModel.connectAndSyncDrive() },
+                    onSyncDrive = {
+                        viewModel.syncDriveSmart(context as? Activity) {
+                            navController.navigate(Routes.SETTINGS)
+                        }
+                    },
                     onOpenAiSettings = { navController.navigate(Routes.SETTINGS) },
                     onOpenCategoryAnalytics = { navController.navigate(Routes.ANALYTICS) },
                     onOpenReceipt = { id -> navController.navigate("receipt/$id") }
@@ -344,6 +351,7 @@ fun AppNavHost(viewModel: AppViewModel) {
                     downloadedModelIds = downloadedModelIds,
                     downloadState = downloadState,
                     updateUiState = updateUiState,
+                    installedSha1 = viewModel.installedSha1,
                     onDownloadModel = { viewModel.downloadModel(it) },
                     onCancelDownload = { viewModel.cancelModelDownload() },
                     onDeleteModel = { viewModel.deleteModel(it) },
@@ -358,8 +366,15 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onSaveExcelDocument = { createExcelLauncher.launch("Centimo_Gastos.xlsx") },
                     onShareExcel = { viewModel.exportAndShareExcel() },
                     onShareBackupZip = { viewModel.exportAndShareBackupZip() },
-                    onConnectAndSyncDrive = { viewModel.connectAndSyncDrive() },
+                    onSetDriveSyncMode = { viewModel.setDriveSyncMode(it) },
+                    onSyncViaBridge = { url, token -> viewModel.syncViaAppsScriptBridge(url, token) },
+                    onOpenAppsScriptPortal = { viewModel.openAppsScriptPortal() },
+                    onConnectAndSyncDrive = {
+                        val act = context as? Activity
+                        if (act != null) viewModel.connectAndSyncDrive(act)
+                    },
                     onDisconnectDrive = { viewModel.disconnectDrive() },
+                    onShowMessage = { viewModel.showToastMessage(it) },
                     onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
                     onOpenGitHubReleases = { viewModel.openGitHubReleases() }
                 )

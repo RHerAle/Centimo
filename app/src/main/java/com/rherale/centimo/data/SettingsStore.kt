@@ -11,8 +11,14 @@ import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AnalysisMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 
 private val Context.dataStore by preferencesDataStore(name = "centimo_settings")
+
+enum class DriveSyncMode {
+    BRIDGE,
+    OAUTH
+}
 
 data class AppSettings(
     val activeModelId: String = AiModelCatalog.models.first().id,
@@ -22,7 +28,10 @@ data class AppSettings(
     val driveAppFolderId: String? = null,
     val drivePhotosFolderId: String? = null,
     val driveExcelFileId: String? = null,
-    val lastDriveSyncAt: Long = 0L
+    val lastDriveSyncAt: Long = 0L,
+    val driveBridgeUrl: String = "",
+    val driveBridgeToken: String = "",
+    val driveSyncMode: DriveSyncMode = DriveSyncMode.BRIDGE
 )
 
 class SettingsStore(private val context: Context) {
@@ -36,6 +45,9 @@ class SettingsStore(private val context: Context) {
         val DRIVE_PHOTOS_FOLDER_ID = stringPreferencesKey("drive_photos_folder_id")
         val DRIVE_EXCEL_FILE_ID = stringPreferencesKey("drive_excel_file_id")
         val LAST_DRIVE_SYNC_AT = longPreferencesKey("last_drive_sync_at")
+        val DRIVE_BRIDGE_URL = stringPreferencesKey("drive_bridge_url")
+        val DRIVE_BRIDGE_TOKEN = stringPreferencesKey("drive_bridge_token")
+        val DRIVE_SYNC_MODE = stringPreferencesKey("drive_sync_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -49,7 +61,11 @@ class SettingsStore(private val context: Context) {
             driveAppFolderId = prefs[Keys.DRIVE_APP_FOLDER_ID],
             drivePhotosFolderId = prefs[Keys.DRIVE_PHOTOS_FOLDER_ID],
             driveExcelFileId = prefs[Keys.DRIVE_EXCEL_FILE_ID],
-            lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L
+            lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L,
+            driveBridgeUrl = prefs[Keys.DRIVE_BRIDGE_URL] ?: "",
+            driveBridgeToken = prefs[Keys.DRIVE_BRIDGE_TOKEN] ?: "",
+            driveSyncMode = DriveSyncMode.entries.firstOrNull { it.name == prefs[Keys.DRIVE_SYNC_MODE] }
+                ?: DriveSyncMode.BRIDGE
         )
     }
 
@@ -63,6 +79,32 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAccelerator(pref: AcceleratorPreference) {
         context.dataStore.edit { it[Keys.ACCELERATOR] = pref.name }
+    }
+
+    suspend fun setDriveSyncMode(mode: DriveSyncMode) {
+        context.dataStore.edit { it[Keys.DRIVE_SYNC_MODE] = mode.name }
+    }
+
+    suspend fun setDriveBridgeConfig(url: String, token: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DRIVE_BRIDGE_URL] = url.trim()
+            prefs[Keys.DRIVE_BRIDGE_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun ensureBridgeToken(): String {
+        var result = ""
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DRIVE_BRIDGE_TOKEN]?.trim().orEmpty()
+            result = if (current.isNotBlank()) {
+                current
+            } else {
+                "centimo_${UUID.randomUUID().toString().replace("-", "").take(12)}".also {
+                    prefs[Keys.DRIVE_BRIDGE_TOKEN] = it
+                }
+            }
+        }
+        return result
     }
 
     suspend fun setDriveSyncMetadata(

@@ -958,11 +958,87 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var failed = 0
             var lastEngineStatus = "Motor: ${coordinator.currentBackendLabel()}"
             val titlePrefix = if (onlyPendingAi) "Analizando pendientes con" else "Re-analizando con"
-            list.forEachIndexed { idx, r ->
+            val rules = categoryRules.value
+
+            var cursor = 0
+            while (cursor < total) {
+                // Intentar agrupar hasta 4 tickets consecutivos elegibles en UNA sola llamada (Multi-Ticket 4×)
+                val multiGroup = mutableListOf<Receipt>()
+                if (!batchSkipLlmFlag.get()) {
+                    var totalAmb = 0
+                    var probe = cursor
+                    while (probe < total && multiGroup.size < 4) {
+                        val cand = list[probe]
+                        val canBatch = ReceiptAnalysisCoordinator.canUseTurboEnricher(cand, s.analysisMode) &&
+                            !cand.analysisEngine.startsWith("paddleocr")
+                        if (!canBatch) break
+                        val ambCount = SpanishDeterministicParser.selectAmbiguousItemIndices(cand.items, rules).size
+                        if (multiGroup.isNotEmpty() && totalAmb + ambCount > 20) break
+                        multiGroup.add(cand)
+                        totalAmb += ambCount
+                        probe++
+                    }
+                }
+
+                if (multiGroup.size >= 2) {
+                    val rangeEnd = cursor + multiGroup.size
+                    _batchProgress.value = BatchProgress(
+                        isRunning = true,
+                        title = "$titlePrefix ${spec.displayName}",
+                        current = cursor + 1,
+                        total = total,
+                        importedCount = updated,
+                        reviewNeededCount = review,
+                        failedCount = failed,
+                        currentLabel = "Lote ${multiGroup.size}× (${cursor + 1}–$rangeEnd de $total)",
+                        engineStatusLabel = lastEngineStatus
+                    )
+                    val t0 = System.currentTimeMillis()
+                    val enrichedBatch = try {
+                        coordinator.enrichReceiptBatchWithAi(
+                            receipts = multiGroup,
+                            activeModelId = s.activeModelId,
+                            accelerator = s.accelerator,
+                            categoryRules = rules
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (enrichedBatch != null && enrichedBatch.size == multiGroup.size) {
+                        val secPerTicket = ((System.currentTimeMillis() - t0) / 1000.0) / multiGroup.size
+                        lastEngineStatus = String.format(
+                            Locale.forLanguageTag("es-ES"),
+                            "Motor: %s (%.1f s/ticket)",
+                            coordinator.lastRunEngineLabel,
+                            secPerTicket
+                        )
+                        enrichedBatch.forEachIndexed { idxInGroup, analyzed ->
+                            val orig = multiGroup[idxInGroup]
+                            val merged = analyzed.copy(
+                                id = orig.id,
+                                imagePath = orig.imagePath,
+                                syncUid = orig.resolvedSyncUid,
+                                drivePhotoFileId = orig.drivePhotoFileId,
+                                drivePhotoLink = orig.drivePhotoLink,
+                                isSharedHousehold = orig.isSharedHousehold,
+                                createdAt = orig.createdAt
+                            )
+                            repository.updateReceipt(merged)
+                            updated++
+                            if (merged.needsReview) review++
+                        }
+                        cursor += multiGroup.size
+                        continue
+                    }
+                }
+
+                val r = list[cursor]
                 _batchProgress.value = BatchProgress(
                     isRunning = true,
                     title = "$titlePrefix ${spec.displayName}",
-                    current = idx + 1,
+                    current = cursor + 1,
                     total = total,
                     importedCount = updated,
                     reviewNeededCount = review,
@@ -983,7 +1059,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             activeModelId = s.activeModelId,
                             analysisMode = s.analysisMode,
                             accelerator = s.accelerator,
-                            categoryRules = categoryRules.value,
+                            categoryRules = rules,
                             forceMode = if (!imgFile.exists()) AnalysisMode.OCR_PLUS_LLM_TEXT else null,
                             cachedOcrText = useCachedOcr,
                             bypassFastPath = !batchSkipLlmFlag.get(),
@@ -1018,6 +1094,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Throwable) {
                     failed++
                 }
+                cursor++
             }
             CentimoHomeWidgetProvider.requestUpdate(getApplication())
             _batchProgress.value = BatchProgress(

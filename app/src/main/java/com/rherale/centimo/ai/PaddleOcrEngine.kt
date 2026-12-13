@@ -85,12 +85,14 @@ class PaddleOcrEngine(private val context: Context) {
 
             val working = if (enhanceContrast) enhanceThermalContrast(source) else source
             try {
-                val boxes = detectTextBoxes(env, det, working)
-                if (boxes.isEmpty()) return@withContext ""
+                HardwareBoostController.withHighPerformanceBoost(context) {
+                    val boxes = detectTextBoxes(env, det, working)
+                    if (boxes.isEmpty()) return@withHighPerformanceBoost ""
 
-                val capped = boxes.take(MAX_BOXES_PER_RECEIPT)
-                val ocrBoxes = recognizeCropsBatched(env, rec, working, capped)
-                if (ocrBoxes.isEmpty()) "" else SpatialReceiptLayoutReconstructor.reconstruct(ocrBoxes)
+                    val capped = boxes.take(MAX_BOXES_PER_RECEIPT)
+                    val ocrBoxes = recognizeCropsBatched(env, rec, working, capped)
+                    if (ocrBoxes.isEmpty()) "" else SpatialReceiptLayoutReconstructor.reconstruct(ocrBoxes)
+                }
             } finally {
                 if (working !== source) working.recycle()
             }

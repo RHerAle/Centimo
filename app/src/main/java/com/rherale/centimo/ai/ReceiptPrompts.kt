@@ -76,10 +76,31 @@ c es el nº de categoría (o -1 si es pie de pago como TARJETA/TOTAL):
 0=Fruta/Verdura 1=Carne/Pescado/Embutido 2=Lácteos/Huevos 3=Pan/Bollería 4=Despensa/Pasta/Aceite 5=Preparados/Pizza/Congelados 6=Bebidas 7=Snacks/Dulces 8=Higiene 9=Limpieza/Hogar 10=Bazar/Ropa 11=Bar/Restaurante 12=Farmacia 13=Gasolina 14=Descuento
 """.trimIndent()
 
-    fun buildEnrichPrompt(merchantName: String, rawItemNames: List<String>): String = buildString {
+    val MULTI_ENRICH_SYSTEM_PROMPT = """
+Normaliza líneas de varios tickets de España. Cada entrada es t:i:texto (t=ticket, i=línea).
+Devuelve SOLO JSON compacto en UNA línea: [[t,i,"Nombre limpio",c],...] sin texto ni markdown.
+c es el nº de categoría (o -1 si es pie de pago TARJETA/TOTAL):
+0=Fruta/Verdura 1=Carne/Pescado/Embutido 2=Lácteos/Huevos 3=Pan/Bollería 4=Despensa/Pasta/Aceite 5=Preparados/Pizza/Congelados 6=Bebidas 7=Snacks/Dulces 8=Higiene 9=Limpieza/Hogar 10=Bazar/Ropa 11=Bar/Restaurante 12=Farmacia 13=Gasolina 14=Descuento
+""".trimIndent()
+
+    fun buildEnrichPrompt(merchantName: String, rawItemNames: List<String>): String =
+        buildSparseEnrichPrompt(merchantName, rawItemNames.mapIndexed { idx, s -> idx to s })
+
+    fun buildSparseEnrichPrompt(merchantName: String, indexedItems: List<Pair<Int, String>>): String = buildString {
         append("Comercio: ").append(merchantName).append('\n')
-        rawItemNames.forEachIndexed { idx, raw ->
+        indexedItems.forEach { (idx, raw) ->
             append(idx).append(':').append(raw.trim()).append('\n')
+        }
+    }.trimEnd()
+
+    fun buildMultiTicketEnrichPrompt(
+        tickets: List<Pair<String, List<Pair<Int, String>>>>
+    ): String = buildString {
+        tickets.forEachIndexed { tIdx, (merchant, items) ->
+            append("#T").append(tIdx).append(' ').append(merchant).append('\n')
+            items.forEach { (itemIdx, raw) ->
+                append(tIdx).append(':').append(itemIdx).append(':').append(raw.trim()).append('\n')
+            }
         }
     }.trimEnd()
 

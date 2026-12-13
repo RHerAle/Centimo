@@ -15,6 +15,8 @@ import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.NpuBrand
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AiModelSpec
@@ -53,6 +55,8 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private var activeConversation: Conversation? = null
 
     var activeBackendLabel: String = "OCR espacial (IA en espera)"
+        private set
+    var isSpeculativeActive: Boolean = false
         private set
     var lastError: String? = null
         private set
@@ -124,7 +128,9 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         modelFile: File,
         spec: AiModelSpec,
         accelerator: AcceleratorPreference,
-        userPrompt: String
+        userPrompt: String,
+        systemPrompt: String = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
+        maxOutputTokens: Int = 512
     ): LlmRunMetrics = withContext(Dispatchers.IO) {
         mutex.withLock {
             val activeEngine = ensureEngine(
@@ -136,11 +142,29 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             runConversation(
                 activeEngine = activeEngine,
                 contents = Contents.of(userPrompt),
-                systemPrompt = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
-                maxOutputTokens = 512
+                systemPrompt = systemPrompt,
+                maxOutputTokens = maxOutputTokens
             )
         }
     }
+
+    /**
+     * Batching Multi-Ticket (hasta 4 tickets en una sola llamada GPU/CPU):
+     * amortiza el TTFT y el prefill del sistema entre varios tickets consecutivos.
+     */
+    suspend fun enrichMultiTicketBatch(
+        modelFile: File,
+        spec: AiModelSpec,
+        accelerator: AcceleratorPreference,
+        multiPrompt: String
+    ): LlmRunMetrics = enrichItemsFast(
+        modelFile = modelFile,
+        spec = spec,
+        accelerator = accelerator,
+        userPrompt = multiPrompt,
+        systemPrompt = ReceiptPrompts.MULTI_ENRICH_SYSTEM_PROMPT,
+        maxOutputTokens = 768
+    )
 
     suspend fun analyzeWithVision(
         modelFile: File,
@@ -220,28 +244,30 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             enableResponseFormat = false
         )
         val t0 = System.currentTimeMillis()
-        return activeEngine.createConversation(convConfig).use { conversation ->
-            activeConversation = conversation
-            try {
-                val response = conversation.sendMessage(contents = contents)
-                val text = extractMessageText(response)
-                val wallMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
-                val metrics = LlmRunMetrics(
-                    text = text,
-                    backendLabel = activeBackendLabel,
-                    initTimeSec = bench?.initTimeInSecond ?: 0.0,
-                    ttftSec = bench?.timeToFirstTokenInSecond ?: 0.0,
-                    prefillTokens = bench?.lastPrefillTokenCount ?: 0,
-                    decodeTokens = bench?.lastDecodeTokenCount ?: 0,
-                    prefillTokPerSec = bench?.lastPrefillTokensPerSecond ?: 0.0,
-                    decodeTokPerSec = bench?.lastDecodeTokensPerSecond ?: 0.0,
-                    wallMs = wallMs
-                )
-                lastMetrics = metrics
-                metrics
-            } finally {
-                activeConversation = null
+        return HardwareBoostController.withHighPerformanceBoost(context) {
+            activeEngine.createConversation(convConfig).use { conversation ->
+                activeConversation = conversation
+                try {
+                    val response = conversation.sendMessage(contents = contents)
+                    val text = extractMessageText(response)
+                    val wallMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
+                    val metrics = LlmRunMetrics(
+                        text = text,
+                        backendLabel = activeBackendLabel,
+                        initTimeSec = bench?.initTimeInSecond ?: 0.0,
+                        ttftSec = bench?.timeToFirstTokenInSecond ?: 0.0,
+                        prefillTokens = bench?.lastPrefillTokenCount ?: 0,
+                        decodeTokens = bench?.lastDecodeTokenCount ?: 0,
+                        prefillTokPerSec = bench?.lastPrefillTokensPerSecond ?: 0.0,
+                        decodeTokPerSec = bench?.lastDecodeTokensPerSecond ?: 0.0,
+                        wallMs = wallMs
+                    )
+                    lastMetrics = metrics
+                    metrics
+                } finally {
+                    activeConversation = null
+                }
             }
         }
     }
@@ -290,7 +316,15 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         data class BackendAttempt(
             val backend: Backend,
             val activationType: ActivationDataType?,
+            val speculative: SpeculativeDecodingConfig?,
             val label: String
+        )
+
+        // Speculative Decoding ADAPTIVE con lenience=1.0f: cero pérdida de precisión matemática.
+        // Si el modelo/backend no soporta especulación, cae automáticamente al mismo backend sin ella.
+        val specAdaptive = SpeculativeDecodingConfig(
+            mode = SpeculativeDecodingMode.ADAPTIVE,
+            lenience = 1.0f
         )
 
         val attempts = mutableListOf<BackendAttempt>()
@@ -300,22 +334,33 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                     attempts += BackendAttempt(
                         Backend.NPU(context.applicationInfo.nativeLibraryDir),
                         ActivationDataType.FLOAT16,
+                        specAdaptive,
+                        "NPU + Spec"
+                    )
+                    attempts += BackendAttempt(
+                        Backend.NPU(context.applicationInfo.nativeLibraryDir),
+                        ActivationDataType.FLOAT16,
+                        null,
                         "NPU"
                     )
                 }
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, "GPU FP16")
-                attempts += BackendAttempt(Backend.GPU(), null, "GPU")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, "CPU FP16 (${bigCoreThreads}h)")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
+                attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
             }
             AcceleratorPreference.GPU -> {
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, "GPU FP16")
-                attempts += BackendAttempt(Backend.GPU(), null, "GPU")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU fallback (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
+                attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU fallback (${bigCoreThreads}h)")
             }
             AcceleratorPreference.CPU -> {
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, "CPU FP16 (${bigCoreThreads}h)")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
             }
         }
 
@@ -329,13 +374,15 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                     visionBackend = visionBackend,
                     maxNumTokens = 3072,
                     cacheDir = persistentCacheDir.path,
-                    activationDataType = attempt.activationType
+                    activationDataType = attempt.activationType,
+                    speculativeDecodingConfig = attempt.speculative
                 )
                 val newEngine = Engine(config)
                 newEngine.initialize()
                 engine = newEngine
                 loadedKey = desired
                 lastError = null
+                isSpeculativeActive = attempt.speculative != null
                 activeBackendLabel = if (needVision) "${attempt.label} · Visión" else "${attempt.label} · Texto"
                 return newEngine
             } catch (t: Throwable) {

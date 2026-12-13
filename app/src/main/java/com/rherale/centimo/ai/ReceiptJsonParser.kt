@@ -230,6 +230,100 @@ object ReceiptJsonParser {
         )
     }
 
+    /**
+     * Aplica la respuesta del Batching Multi-Ticket (`[[t,i,"Nombre limpio",c],...]`)
+     * sobre hasta 4 facturas simultáneamente en una sola llamada GPU/CPU.
+     */
+    fun applyMultiTicketEnrichmentJson(
+        baseReceipts: List<Receipt>,
+        jsonText: String,
+        analysisEngine: String,
+        categoryRules: List<CategoryRule> = emptyList()
+    ): List<Receipt> {
+        val arr = extractEnrichmentArray(jsonText)
+        val updatesByTicket = mutableMapOf<Int, MutableMap<Int, Pair<String, String>>>()
+
+        for (k in 0 until arr.length()) {
+            val entry = arr.opt(k) ?: continue
+            when (entry) {
+                is JSONArray -> {
+                    if (entry.length() >= 4) {
+                        val tIdx = entry.optInt(0, -1)
+                        val iIdx = entry.optInt(1, -1)
+                        val cleanName = entry.optString(2, "").trim()
+                        val catToken = parseCategoryToken(entry.opt(3))
+                        if (tIdx in baseReceipts.indices && iIdx in baseReceipts[tIdx].items.indices) {
+                            updatesByTicket.getOrPut(tIdx) { mutableMapOf() }[iIdx] = cleanName to catToken
+                        }
+                    }
+                }
+                is JSONObject -> {
+                    val tIdx = entry.optInt("t", -1)
+                    val iIdx = entry.optInt("i", -1)
+                    val cleanName = entry.optString("n", entry.optString("normalizedName", "")).trim()
+                    val catToken = parseCategoryToken(if (entry.has("c")) entry.opt("c") else entry.opt("category"))
+                    if (tIdx in baseReceipts.indices && iIdx in baseReceipts[tIdx].items.indices) {
+                        updatesByTicket.getOrPut(tIdx) { mutableMapOf() }[iIdx] = cleanName to catToken
+                    }
+                }
+            }
+        }
+        if (updatesByTicket.isEmpty()) {
+            throw IllegalArgumentException("Respuesta multi-ticket sin actualizaciones válidas")
+        }
+
+        return baseReceipts.mapIndexed { tIdx, base ->
+            val updMap = updatesByTicket[tIdx]
+            if (updMap.isNullOrEmpty()) {
+                return@mapIndexed base.copy(analysisEngine = analysisEngine)
+            }
+            val updatedItems = mutableListOf<ReceiptItem>()
+            base.items.forEachIndexed { idx, item ->
+                val upd = updMap[idx]
+                if (upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)) {
+                    return@forEachIndexed
+                }
+                val llmName = upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+                val matchedRule = SpanishDeterministicParser.findMatchingRule(item.rawName, llmName, categoryRules)
+                val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: llmName
+                val llmCategory = upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) }
+                    ?: item.category
+                val dictFallback = if (matchedRule == null &&
+                    (llmCategory == ExpenseCategory.DESPENSA_PASTA || llmCategory == ExpenseCategory.BAZAR_ROPA_OTROS)
+                ) {
+                    SpanishDeterministicParser.categorizeProduct(
+                        item.rawName,
+                        finalName,
+                        item.totalPrice,
+                        emptyList(),
+                        base.receiptType
+                    ).takeIf { it.second != "General" }
+                } else {
+                    null
+                }
+                val finalCategory = matchedRule?.category ?: dictFallback?.first ?: llmCategory
+                val finalSubcategory = matchedRule?.subcategory ?: dictFallback?.second ?: finalCategory.defaultSubcategory
+                updatedItems.add(
+                    item.copy(
+                        normalizedName = finalName,
+                        category = finalCategory,
+                        subcategory = finalSubcategory,
+                        unitPrice = SpanishDeterministicParser.sanitizeUnitPrice(item.quantity, item.unitPrice, item.totalPrice)
+                    )
+                )
+            }
+            val itemsSum = updatedItems.sumOf { it.totalPrice }
+            val discrepancy = round2(base.total - itemsSum)
+            val needsReview = abs(discrepancy) > 0.03 || updatedItems.isEmpty() || base.total <= 0.0
+            base.copy(
+                analysisEngine = analysisEngine,
+                items = updatedItems,
+                discrepancyAmount = discrepancy,
+                needsReview = needsReview
+            )
+        }
+    }
+
     private fun parseCategoryToken(raw: Any?): String {
         if (raw == null || raw == JSONObject.NULL) return ""
         val asInt = when (raw) {

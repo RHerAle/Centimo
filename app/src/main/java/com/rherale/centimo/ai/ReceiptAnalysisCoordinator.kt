@@ -232,12 +232,23 @@ class ReceiptAnalysisCoordinator(
             )
         }
 
-        // Vía Turbo Enriquecedor (4–5× más rápido): si el OCR ya extrajo precios y cantidades
-        // consistentes, pedimos a Gemma/Qwen SOLO limpiar nombres y categorías (~80 tokens vs ~650).
+        // Vía Delta-Only Sparse Enrichment (hasta 5×–8× más rápido):
+        // si OCR ya clavó precios y cantidades, enviamos al LLM SOLO los artículos ambiguos o abreviados.
         if (canUseTurboEnricher(deterministic, mode)) {
-            val enrichPrompt = ReceiptPrompts.buildEnrichPrompt(
+            val ambiguousIndices = SpanishDeterministicParser.selectAmbiguousItemIndices(
+                deterministic.items,
+                categoryRules
+            )
+            if (ambiguousIndices.isEmpty()) {
+                return deterministic.copy(analysisEngine = "${spec.id}-turbo-texto")
+            }
+            val indexedItems = ambiguousIndices.map { idx ->
+                val it = deterministic.items[idx]
+                idx to it.rawName.ifBlank { it.normalizedName }
+            }
+            val enrichPrompt = ReceiptPrompts.buildSparseEnrichPrompt(
                 merchantName = deterministic.merchantName,
-                rawItemNames = deterministic.items.map { it.rawName.ifBlank { it.normalizedName } }
+                indexedItems = indexedItems
             )
             val enrichRun = runCatching {
                 val res = aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
@@ -289,6 +300,62 @@ class ReceiptAnalysisCoordinator(
         }
 
         return firstPass
+    }
+
+    /**
+     * Procesa hasta 4 facturas elegibles en UNA sola llamada GPU/CPU (Multi-Ticket Batching + Delta Sparse),
+     * amortizando el TTFT entre tickets. Devuelve `null` si el lote falla para caer a proceso individual.
+     */
+    suspend fun enrichReceiptBatchWithAi(
+        receipts: List<Receipt>,
+        activeModelId: String,
+        accelerator: AcceleratorPreference,
+        categoryRules: List<CategoryRule>
+    ): List<Receipt>? {
+        if (receipts.isEmpty()) return emptyList()
+        val spec = AiModelCatalog.byId(activeModelId)
+        val modelFile = modelManager.downloadedFileFor(spec.id) ?: return null
+
+        val sparsePerTicket = receipts.map { r ->
+            val indices = SpanishDeterministicParser.selectAmbiguousItemIndices(r.items, categoryRules)
+            r.merchantName to indices.map { idx ->
+                val it = r.items[idx]
+                idx to it.rawName.ifBlank { it.normalizedName }
+            }
+        }
+        val totalAmbiguous = sparsePerTicket.sumOf { it.second.size }
+        if (totalAmbiguous == 0) {
+            lastRunEngineLabel = "Delta Sparse (0 ambiguos · 0 ms)"
+            return receipts.map { it.copy(analysisEngine = "${spec.id}-turbo-texto") }
+        }
+
+        val multiPrompt = ReceiptPrompts.buildMultiTicketEnrichPrompt(sparsePerTicket)
+        return try {
+            val res = aiEngine.enrichMultiTicketBatch(modelFile, spec, accelerator, multiPrompt)
+            val tokSec = res.decodeTokPerSec
+            lastRunEngineLabel = if (tokSec > 0.5) {
+                String.format(
+                    java.util.Locale.forLanguageTag("es-ES"),
+                    "%s · Lote %d× (%.1f tok/s)",
+                    res.backendLabel,
+                    receipts.size,
+                    tokSec
+                )
+            } else {
+                "${res.backendLabel} · Lote ${receipts.size}×"
+            }
+            ReceiptJsonParser.applyMultiTicketEnrichmentJson(
+                baseReceipts = receipts,
+                jsonText = res.text,
+                analysisEngine = "${spec.id}-turbo-texto",
+                categoryRules = categoryRules
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            lastAiFailureReason = t.message?.take(60) ?: t.javaClass.simpleName
+            null
+        }
     }
 
     companion object {

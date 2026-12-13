@@ -68,6 +68,9 @@ data class BenchmarkReport(
     val activeLlmBackend: String? = null,
     val activeLlmMs: Long? = null,
     val activeLlmError: String? = null,
+    val thermalStart: String = "",
+    val thermalEnd: String = "",
+    val speculativeActive: Boolean = false,
     val backendResults: List<BackendBenchmarkResult> = emptyList(),
     val completedAt: Long = System.currentTimeMillis()
 )
@@ -149,9 +152,9 @@ object DeviceAiBenchmark {
 
         val winningBackend = pickFastestBackend(backendResults)
         if (winningBackend != null && measuredLlmModelId != null) {
-            // En Modo Enriquecedor v1.5.1 con IDs numéricos (~55 tokens de salida)
+            // En Modo Bestia v1.6.0 (Delta-Only Sparse + Lote 4×: ~35–40 tokens/ticket y TTFT amortizado)
             val estTurboSec = if (winningBackend.decodeTokPerSec > 1.0) {
-                round1(winningBackend.ttftSec + 55.0 / winningBackend.decodeTokPerSec)
+                round1((winningBackend.ttftSec / 3.0) + 40.0 / winningBackend.decodeTokPerSec)
             } else {
                 round1(winningBackend.wallMs / 1000.0)
             }
@@ -242,12 +245,8 @@ object DeviceAiBenchmark {
     fun pickFastestBackend(results: List<BackendBenchmarkResult>): BackendBenchmarkResult? {
         val ok = results.filter { it.isSuccess }
         if (ok.isEmpty()) return null
-        val withDecode = ok.filter { it.decodeTokPerSec > 0.5 }
-        return if (withDecode.isNotEmpty()) {
-            withDecode.maxByOrNull { it.decodeTokPerSec }
-        } else {
-            ok.minByOrNull { it.wallMs }
-        }
+        // Priorizar menor tiempo total real (incluye TTFT + decode, refleja el rendimiento efectivo en tickets)
+        return ok.minByOrNull { it.wallMs }
     }
 
     suspend fun runFullBenchmark(
@@ -260,8 +259,9 @@ object DeviceAiBenchmark {
         @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference,
         onStep: (String) -> Unit
     ): BenchmarkReport = withContext(Dispatchers.Default) {
-        onStep("Detectando RAM, núcleos big y GPU...")
+        onStep("Detectando RAM, núcleos big, GPU y estado térmico...")
         val hw = inspectHardware(context)
+        val thermalStart = HardwareBoostController.currentThermalStatusLabel(context)
 
         val syntheticBitmap = renderSyntheticReceiptBitmap()
         var mlKitMs: Long? = null
@@ -370,6 +370,7 @@ object DeviceAiBenchmark {
         }
 
         val winner = pickFastestBackend(backendResults)
+        val thermalEnd = HardwareBoostController.currentThermalStatusLabel(context)
         val rec = recommendModel(
             hardware = hw,
             cpuScore = cpuScore,
@@ -392,6 +393,9 @@ object DeviceAiBenchmark {
             activeLlmBackend = winner?.backendLabel,
             activeLlmMs = winner?.wallMs,
             activeLlmError = if (winner == null) backendResults.firstOrNull()?.error else null,
+            thermalStart = thermalStart,
+            thermalEnd = thermalEnd,
+            speculativeActive = aiEngine.isSpeculativeActive,
             backendResults = backendResults
         )
     }

@@ -619,6 +619,42 @@ object SpanishDeterministicParser {
     }
 
     /**
+     * «Delta-Only Sparse Enrichment»: selecciona únicamente los índices de artículos que
+     * realmente necesitan inteligencia semántica del LLM (categoría genérica "General",
+     * abreviaturas con punto/barra, palabras cortadas/crípticas o posible ruido OCR).
+     * Los artículos cristalinos ("Leche entera 1L", "Tomate pera", reglas personales)
+     * se saltan para recortar 3×–5× los tokens de salida sin perder precisión.
+     */
+    fun selectAmbiguousItemIndices(
+        items: List<ReceiptItem>,
+        categoryRules: List<CategoryRule> = emptyList()
+    ): List<Int> {
+        val ambiguous = mutableListOf<Int>()
+        val abbreviationHint = Regex("""(\.|/|^[A-Z]{1,3}\s|\b(?:PRECO|CONS|LAVAV|HYDRA|SALTE|TEMPU|SOUQUET|CAMP|TRAD|VG|EX|FRIT|TIERNO|M\.|P-?\d)\b)""", RegexOption.IGNORE_CASE)
+        val tripleConsonant = Regex("""([bcdfghjklmnpqrstvwxyz])\1\1""", RegexOption.IGNORE_CASE)
+
+        items.forEachIndexed { idx, item ->
+            if (item.totalPrice <= 0.0) return@forEachIndexed
+            // Si ya coincide con una regla de "Mi diccionario personal", el usuario manda
+            if (findMatchingRule(item.rawName, item.normalizedName, categoryRules) != null) {
+                return@forEachIndexed
+            }
+            val norm = item.normalizedName.trim()
+            val raw = item.rawName.trim()
+            val isGeneric = item.subcategory.equals("General", ignoreCase = true)
+            val looksAbbreviated = abbreviationHint.containsMatchIn(norm)
+            val hasWeirdNoise = tripleConsonant.containsMatchIn(norm) ||
+                norm.split(' ').any { it.length >= 15 && !it.contains('-') } ||
+                norm.length < 4
+            val rawWasOnlyShortCryptic = raw.split(' ').size == 1 && raw.length <= 6 && isGeneric
+            if (isGeneric || looksAbbreviated || hasWeirdNoise || rawWasOnlyShortCryptic) {
+                ambiguous.add(idx)
+            }
+        }
+        return ambiguous
+    }
+
+    /**
      * Limpia y re-clasifica en milisegundos una factura ya guardada:
      * elimina líneas de pago/cierre coladas por OCR, normaliza abreviaturas,
      * sanea unitPrice y re-aplica el diccionario español + diccionario personal.

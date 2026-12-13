@@ -796,10 +796,19 @@ fun SettingsAiDriveScreen(
                                     "• Índice CPU inferencia: ${report.cpuScore} / 1000",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
+                                if (report.thermalStart.isNotBlank()) {
+                                    val thermalLine = if (report.thermalEnd.isNotBlank() && report.thermalEnd != report.thermalStart) {
+                                        "• Estado térmico: ${report.thermalStart} → ${report.thermalEnd}"
+                                    } else {
+                                        "• Estado térmico: ${report.thermalStart}"
+                                    }
+                                    Text(thermalLine, style = MaterialTheme.typography.bodyMedium)
+                                }
                                 report.activeLlmModelName?.let { name ->
                                     val npuTag = report.activeLlmNpuStatus?.let { " · NPU: $it" } ?: ""
+                                    val specTag = if (report.speculativeActive) " · Speculative ON" else ""
                                     Text(
-                                        "• IA activa: $name$npuTag",
+                                        "• IA activa: $name$npuTag$specTag",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )

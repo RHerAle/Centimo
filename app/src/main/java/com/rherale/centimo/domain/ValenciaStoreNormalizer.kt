@@ -45,6 +45,9 @@ object ValenciaStoreNormalizer {
             isCarrefour(merchantUpper, ocrUpper) -> normalizeCarrefour(merchantUpper, storeBranch, storeAddress, city, rawOcrText)
             isLidl(merchantUpper, ocrUpper) -> normalizeLidl(storeBranch, storeAddress, city, rawOcrText)
             isCarnesVarea(merchantUpper, ocrUpper) -> normalizeCarnesVarea(storeBranch, storeAddress, city, rawOcrText)
+            isGasStation(merchantUpper, ocrUpper) -> normalizeGasStation(merchantName, storeBranch, storeAddress, city, rawOcrText)
+            isPharmacy(merchantUpper, ocrUpper) -> normalizePharmacy(merchantName, storeBranch, storeAddress, city, rawOcrText)
+            isBarOrRestaurant(merchantUpper, ocrUpper) -> normalizeBarRestaurant(merchantName, storeBranch, storeAddress, city, rawOcrText)
             else -> normalizeGeneric(merchantName, storeBranch, storeAddress, city, detectedType ?: ReceiptType.SUPERMERCADO)
         }
     }
@@ -69,6 +72,21 @@ object ValenciaStoreNormalizer {
 
     private fun isCarnesVarea(merchantUpper: String, ocrUpper: String): Boolean =
         "CARNES VAREA" in merchantUpper || "CARNES VAREA" in ocrUpper || "B-96058862" in ocrUpper
+
+    private fun isGasStation(merchantUpper: String, ocrUpper: String): Boolean =
+        listOf("REPSOL", "CEPSA", "MOEVE", "GALP", "PLENOIL", "BALLENOIL", "PETROPRIX", "ESTACION DE SERVICIO", "ESTACIÓN DE SERVICIO")
+            .any { it in merchantUpper || it in ocrUpper } ||
+            Regex("""\bBP\b""").containsMatchIn(merchantUpper) ||
+            Regex("""\bBP\b""").containsMatchIn(ocrUpper)
+
+    private fun isPharmacy(merchantUpper: String, ocrUpper: String): Boolean =
+        listOf("FARMACIA", "PARAFARMACIA", "LCDA.", "LCDO.").any { it in merchantUpper || it in ocrUpper }
+
+    private fun isBarOrRestaurant(merchantUpper: String, ocrUpper: String): Boolean =
+        listOf("RESTAURANTE", "CAFETERIA", "CAFETERÍA", "CERVECERIA", "CERVECERÍA", "TABERNA", "PIZZERIA", "PIZZERÍA", "COMENSALES", "MESA:", "MESA ")
+            .any { it in merchantUpper || it in ocrUpper } ||
+            Regex("""\bBAR\b""").containsMatchIn(merchantUpper) ||
+            Regex("""(?m)^\s*BAR\s+\S+""").containsMatchIn(ocrUpper)
 
     private fun normalizeConsum(
         branch: String?,
@@ -336,6 +354,88 @@ object ValenciaStoreNormalizer {
             city = resolveValenciaCity(cleanIfNotHq(city), rawOcrText, defaultCity = "Valencia"),
             receiptType = ReceiptType.CARNICERIA_MERCADO
         )
+    }
+
+    private fun normalizeGasStation(
+        merchantName: String?,
+        branch: String?,
+        address: String?,
+        city: String?,
+        rawOcrText: String
+    ): NormalizedStoreInfo {
+        val u = rawOcrText.uppercase()
+        val brand = when {
+            "REPSOL" in u -> "Repsol"
+            "CEPSA" in u -> "Cepsa"
+            "MOEVE" in u -> "Moeve"
+            "PLENOIL" in u -> "Plenoil"
+            "BALLENOIL" in u -> "Ballenoil"
+            "PETROPRIX" in u -> "Petroprix"
+            "GALP" in u -> "Galp"
+            Regex("""\bBP\b""").containsMatchIn(u) -> "BP"
+            else -> cleanIfNotHq(merchantName) ?: "Gasolinera"
+        }
+        val street = extractGenericStreet(rawOcrText)
+        val resolvedAddress = cleanIfNotHq(address) ?: street.orEmpty()
+        return NormalizedStoreInfo(
+            merchantName = brand,
+            storeBranch = cleanIfNotHq(branch)?.takeIf { !it.equals(brand, ignoreCase = true) } ?: resolvedAddress,
+            storeAddress = formatSpanishAddress(resolvedAddress),
+            city = resolveValenciaCity(cleanIfNotHq(city), rawOcrText, defaultCity = "Valencia"),
+            receiptType = ReceiptType.GASOLINERA
+        )
+    }
+
+    private fun normalizePharmacy(
+        merchantName: String?,
+        branch: String?,
+        address: String?,
+        city: String?,
+        rawOcrText: String
+    ): NormalizedStoreInfo {
+        val lines = rawOcrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val headerName = lines.firstOrNull { "FARMACIA" in it.uppercase() || "PARAFARMACIA" in it.uppercase() }
+        val street = extractGenericStreet(rawOcrText)
+        return NormalizedStoreInfo(
+            merchantName = cleanIfNotHq(merchantName) ?: headerName?.let(::titleCaseSpanish) ?: "Farmacia",
+            storeBranch = cleanIfNotHq(branch) ?: street.orEmpty(),
+            storeAddress = cleanIfNotHq(address)?.let(::formatSpanishAddress) ?: street?.let(::formatSpanishAddress) ?: "",
+            city = resolveValenciaCity(cleanIfNotHq(city), rawOcrText, defaultCity = "Valencia"),
+            receiptType = ReceiptType.FARMACIA
+        )
+    }
+
+    private fun normalizeBarRestaurant(
+        merchantName: String?,
+        branch: String?,
+        address: String?,
+        city: String?,
+        rawOcrText: String
+    ): NormalizedStoreInfo {
+        val lines = rawOcrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val firstHeader = lines.firstOrNull { line ->
+            val lu = line.uppercase()
+            !isHqAddress(lu) && line.length >= 3 && !Regex("""^[\d\s/.,:-]+$""").matches(line) &&
+                listOf("FACTURA", "TICKET", "NIF", "CIF", "TEL").none { it in lu }
+        }
+        val resolvedMerchant = cleanIfNotHq(merchantName)
+            ?: firstHeader?.let { if (it == it.uppercase()) titleCaseSpanish(it) else it }
+            ?: "Restaurante / Bar"
+        val street = extractGenericStreet(rawOcrText)
+        return NormalizedStoreInfo(
+            merchantName = resolvedMerchant,
+            storeBranch = cleanIfNotHq(branch) ?: street.orEmpty(),
+            storeAddress = cleanIfNotHq(address)?.let(::formatSpanishAddress) ?: street?.let(::formatSpanishAddress) ?: "",
+            city = resolveValenciaCity(cleanIfNotHq(city), rawOcrText, defaultCity = "Valencia"),
+            receiptType = ReceiptType.RESTAURANTE_BAR
+        )
+    }
+
+    private fun extractGenericStreet(rawOcrText: String): String? {
+        val streetRegex = Regex("""(?im)^(?:C/|CALLE|AV\.?|AVDA\.?|AVENIDA|PLAZA|PZA\.?|CTRA\.?|PASEO)\s+.+$""")
+        return rawOcrText.lines()
+            .map { it.trim() }
+            .firstOrNull { line -> streetRegex.matches(line) && !isHqAddress(line.uppercase()) }
     }
 
     private fun normalizeGeneric(

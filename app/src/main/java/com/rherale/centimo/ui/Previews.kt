@@ -6,6 +6,9 @@ import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.domain.AdditiveFinding
 import com.rherale.centimo.domain.AdditiveRiskLevel
 import com.rherale.centimo.domain.AiDietCoachingReport
+import com.rherale.centimo.domain.BudgetKeys
+import com.rherale.centimo.domain.BudgetPace
+import com.rherale.centimo.domain.BudgetProgressItem
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.DietaryFoodGroup
@@ -13,6 +16,7 @@ import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.HealthierAlternative
 import com.rherale.centimo.domain.MatchConfidence
+import com.rherale.centimo.domain.MonthlyBudgetSummary
 import com.rherale.centimo.domain.NutrimentsPer100g
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.NutritionSource
@@ -21,6 +25,8 @@ import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.domain.ShoppingItemSource
+import com.rherale.centimo.domain.ShoppingListItem
 import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
@@ -28,6 +34,7 @@ import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
+import com.rherale.centimo.ui.screens.ShoppingListScreen
 import com.rherale.centimo.ui.theme.CentimoTheme
 import com.rherale.centimo.update.UpdateUiState
 
@@ -136,7 +143,7 @@ object SamplePreviewData {
             total = 3.09,
             analysisEngine = "ocr-heuristico",
             items = listOf(
-                ReceiptItem(23L, 5L, "AGUA 1,5L", "Agua 1,5L", ExpenseCategory.BEBIDAS, "Agua y bebidas", 2.0, "ud", 0.48, 0.0, 0.96, 10.0),
+                ReceiptItem(23L, 5L, "AGUA 1,5L", "Agua mineral natural", ExpenseCategory.BEBIDAS, "Agua y bebidas", 2.0, "ud", 0.48, 0.0, 0.96, 10.0),
                 ReceiptItem(24L, 5L, "BOREK QUESO", "Borek de queso", ExpenseCategory.PANADERIA_BOLLERIA, "Panadería y horno", 2.0, "ud", 0.99, 0.0, 1.98, 10.0),
                 ReceiptItem(25L, 5L, "BOLSA 48X60CM", "Bolsa compra", ExpenseCategory.LIMPIEZA_HOGAR, "Limpieza y consumibles", 1.0, "ud", 0.15, 0.0, 0.15, 21.0)
             )
@@ -179,6 +186,57 @@ object SamplePreviewData {
         )
     )
 
+    val sampleBudgetSummary = MonthlyBudgetSummary(
+        monthKey = "2026-10",
+        dayOfMonth = 15,
+        daysInMonth = 31,
+        totalSpentEur = 184.50,
+        projectedMonthEndEur = 381.30,
+        globalBudget = BudgetProgressItem(
+            budgetKey = BudgetKeys.GLOBAL,
+            label = "Presupuesto total",
+            spentEur = 184.50,
+            limitEur = 450.0,
+            projectedEur = 381.30,
+            pace = BudgetPace.ON_TRACK
+        ),
+        breakdownBudgets = listOf(
+            BudgetProgressItem(
+                budgetKey = BudgetKeys.forType(ReceiptType.RESTAURANTE_BAR),
+                label = "🍽️ Bar / Restaurante",
+                spentEur = 48.0,
+                limitEur = 90.0,
+                projectedEur = 99.2,
+                pace = BudgetPace.TIGHT
+            )
+        )
+    )
+
+    val sampleShoppingList = listOf(
+        ShoppingListItem(
+            id = 1L,
+            name = "Uva blanca sin semillas",
+            category = ExpenseCategory.FRUTAS_VERDURAS,
+            reason = "Reposición: compras cada ~7 días (hace 6 d)",
+            source = ShoppingItemSource.RESTOCK
+        ),
+        ShoppingListItem(
+            id = 2L,
+            name = "Sardinas en aceite de oliva",
+            category = ExpenseCategory.CARNICERIA_PESCADERIA,
+            reason = "Nutrición: aporta Omega-3 (EPA/DHA) y Vitamina D",
+            source = ShoppingItemSource.NUTRITION_GAP
+        ),
+        ShoppingListItem(
+            id = 3L,
+            name = "Garbanzos cocidos",
+            category = ExpenseCategory.DESPENSA_PASTA,
+            reason = "Añadido manualmente",
+            source = ShoppingItemSource.MANUAL,
+            isChecked = true
+        )
+    )
+
     val sampleAiCoach = AiDietCoachingReport(
         headline = "Buena base de fruta, verdura y carne fresca, con margen fácil en legumbres y pescado azul.",
         strengths = listOf("Más de la mitad de tu cesta evaluada son frescos sin procesar (NOVA 1).", "Buen aporte de vitamina C y proteína magra."),
@@ -197,6 +255,8 @@ fun PreviewDashboardLight() {
             receipts = SamplePreviewData.sampleReceipts,
             settings = AppSettings(),
             downloadedModelIds = setOf("gemma-4-e4b"),
+            budgetSummary = SamplePreviewData.sampleBudgetSummary,
+            shoppingPendingCount = 2,
             onOpenScanSheet = {},
             onImportZip = {},
             onExportExcel = {},
@@ -302,6 +362,34 @@ fun PreviewSettingsLight() {
             onCheckUpdates = {},
             onOpenGitHubReleases = {},
             onOpenPrivacyPolicy = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 890)
+@Composable
+fun PreviewAnalyticsPricesLight() {
+    CentimoTheme(darkTheme = false) {
+        AnalyticsScreen(
+            receipts = SamplePreviewData.sampleReceipts,
+            initialTab = 1
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 890)
+@Composable
+fun PreviewShoppingListLight() {
+    CentimoTheme(darkTheme = false) {
+        ShoppingListScreen(
+            items = SamplePreviewData.sampleShoppingList,
+            onBack = {},
+            onGenerateSuggestions = {},
+            onAddManualItem = { _, _ -> },
+            onToggleItem = { _, _ -> },
+            onDeleteItem = {},
+            onClearChecked = {},
+            onShareList = {}
         )
     }
 }

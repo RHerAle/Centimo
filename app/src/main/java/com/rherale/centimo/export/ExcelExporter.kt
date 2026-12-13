@@ -1,10 +1,13 @@
 package com.rherale.centimo.export
 
+import com.rherale.centimo.analytics.PriceIntelligenceEngine
+import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
+import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.nutrition.FreshFoodNutritionCatalog
 import java.io.OutputStream
 import java.util.Locale
@@ -14,13 +17,13 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Generador OOXML (.xlsx) puro en Kotlin sin dependencias externas pesadas.
- * Genera un libro con 4 hojas:
- *  1. Resumen (KPIs + tablas dinámicas con fórmulas SUMIF/COUNTIF por Categoría, Mes y Comercio)
- *  2. Facturas (listado completo con totales y enlaces a Google Drive)
- *  3. Detalle_Productos (cada línea de producto normalizada y categorizada)
+ * Generador OOXML (.xlsx) Pro puro en Kotlin con 6 hojas:
+ *  1. Resumen (KPIs financieros + KPIs nutricionales + tablas dinámicas con fórmulas SUMIF/COUNTIF)
+ *  2. Facturas (listado completo con columna Mes y =HYPERLINK(...) a Google Drive)
+ *  3. Detalle_Productos (desglose por línea normalizada y categoría con columna Mes)
  *  4. Ubicaciones (agrupación física por tienda y dirección)
- *  5. Nutricion_Cesta (nota saludable 0-100, Nutri-Score, NOVA, aditivos y nutrientes por 100g)
+ *  5. Nutricion_Cesta (nota tipo Yuka 0-100 con semáforo, Nutri-Score, NOVA y fila PROMEDIO)
+ *  6. Comparador_Precios (mínimo, máximo, medio, comercio más barato e inflación personal)
  */
 object ExcelExporter {
 
@@ -39,11 +42,23 @@ object ExcelExporter {
     private const val STYLE_TOTAL_EUR = 12
     private const val STYLE_SECTION = 13
     private const val STYLE_TOTAL_QTY = 14
+    private const val STYLE_SCORE_EXCELLENT = 15
+    private const val STYLE_SCORE_GOOD = 16
+    private const val STYLE_SCORE_MEDIOCRE = 17
+    private const val STYLE_SCORE_BAD = 18
+    private const val STYLE_PCT_EXCELLENT = 19
+    private const val STYLE_PCT_MEDIOCRE = 20
+    private const val STYLE_PCT_BAD = 21
 
     private sealed interface CellValue {
         data class Text(val v: String, val style: Int) : CellValue
         data class Num(val v: Double, val style: Int) : CellValue
-        data class Formula(val expr: String, val cached: Double, val style: Int) : CellValue
+        data class Formula(
+            val expr: String,
+            val cached: Double = 0.0,
+            val style: Int,
+            val cachedText: String? = null
+        ) : CellValue
     }
 
     private data class SheetSpec(
@@ -60,11 +75,12 @@ object ExcelExporter {
         nutritionByKey: Map<String, ProductNutrition> = emptyMap()
     ) {
         val sheets = listOf(
-            buildSummarySheet(receipts),
+            buildSummarySheet(receipts, nutritionByKey),
             buildReceiptsSheet(receipts),
             buildItemsSheet(receipts),
             buildLocationsSheet(receipts),
-            buildNutritionSheet(receipts, nutritionByKey)
+            buildNutritionSheet(receipts, nutritionByKey),
+            buildPriceComparisonSheet(receipts)
         )
 
         ZipOutputStream(out).use { zip ->
@@ -79,7 +95,15 @@ object ExcelExporter {
         }
     }
 
-    private fun buildSummarySheet(receipts: List<Receipt>): SheetSpec {
+    /**
+     * Referencias exactas tras añadir la columna Mes (C) a Facturas y Detalle_Productos:
+     *  - Facturas: Mes = $C$, Supermercado = $E$, Descuentos = $M$, Total = $N$
+     *  - Detalle_Productos: Categoría = $I$, Total Línea = $O$
+     */
+    private fun buildSummarySheet(
+        receipts: List<Receipt>,
+        nutritionByKey: Map<String, ProductNutrition>
+    ): SheetSpec {
         val allItems = receipts.flatMap { it.items }
         val totalSpent = round2(receipts.sumOf { it.total })
         val totalDiscounts = round2(receipts.sumOf { it.discountTotal })
@@ -88,12 +112,18 @@ object ExcelExporter {
         val itemLastRow = max(2, allItems.size + 1)
         val hasItems = allItems.isNotEmpty()
         val hasReceipts = receipts.isNotEmpty()
+        val dietSummary = DietAnalyzer.analyze(
+            receipts = receipts,
+            nutritionByKey = nutritionByKey,
+            window = DietWindow.DAYS_30,
+            excludeSharedHousehold = true
+        )
 
         val rows = mutableListOf<List<CellValue>>()
-        rows += listOf(CellValue.Text("Céntimo · Resumen de Gastos", STYLE_TITLE))
+        rows += listOf(CellValue.Text("Céntimo · Resumen de Gastos y Nutrición", STYLE_TITLE))
         rows.add(emptyList())
 
-        // KPI block (rows 3-4)
+        // Bloque 1: KPIs Financieros (filas 3-4)
         rows += listOf(
             CellValue.Text("Total Gastado (€)", STYLE_HEADER),
             CellValue.Text("Total Facturas", STYLE_HEADER),
@@ -102,7 +132,7 @@ object ExcelExporter {
             CellValue.Text("Descuentos (€)", STYLE_HEADER)
         )
         rows += listOf(
-            if (hasReceipts) CellValue.Formula("SUM(Facturas!M2:M$receiptLastRow)", totalSpent, STYLE_TOTAL_EUR)
+            if (hasReceipts) CellValue.Formula("SUM(Facturas!N2:N$receiptLastRow)", totalSpent, STYLE_TOTAL_EUR)
             else CellValue.Num(0.0, STYLE_TOTAL_EUR),
             if (hasReceipts) CellValue.Formula("COUNTA(Facturas!A2:A$receiptLastRow)", receipts.size.toDouble(), STYLE_TOTAL_QTY)
             else CellValue.Num(0.0, STYLE_TOTAL_QTY),
@@ -110,12 +140,34 @@ object ExcelExporter {
             else CellValue.Num(0.0, STYLE_TOTAL_EUR),
             if (hasItems) CellValue.Formula("COUNTA(Detalle_Productos!A2:A$itemLastRow)", allItems.size.toDouble(), STYLE_TOTAL_QTY)
             else CellValue.Num(0.0, STYLE_TOTAL_QTY),
-            if (hasReceipts) CellValue.Formula("SUM(Facturas!L2:L$receiptLastRow)", totalDiscounts, STYLE_TOTAL_EUR)
+            if (hasReceipts) CellValue.Formula("SUM(Facturas!M2:M$receiptLastRow)", totalDiscounts, STYLE_TOTAL_EUR)
             else CellValue.Num(0.0, STYLE_TOTAL_EUR)
         )
         rows.add(emptyList())
 
-        // Category breakdown (row 6 section title, row 7 headers, rows 8..19 categories, row 20 total)
+        // Bloque 2: KPIs Nutricionales (filas 6-8)
+        rows += listOf(
+            CellValue.Text("Salud de la Cesta (30 días)", STYLE_SECTION),
+            CellValue.Text("", STYLE_SECTION),
+            CellValue.Text("", STYLE_SECTION),
+            CellValue.Text("", STYLE_SECTION)
+        )
+        rows += listOf(
+            CellValue.Text("Nota Media (0-100)", STYLE_HEADER),
+            CellValue.Text("Alimentos Evaluados", STYLE_HEADER),
+            CellValue.Text("% Frescos (NOVA 1)", STYLE_HEADER),
+            CellValue.Text("% Ultraprocesados (NOVA 4)", STYLE_HEADER)
+        )
+        val avgNut = dietSummary.averageScore
+        rows += listOf(
+            if (avgNut != null) CellValue.Num(avgNut.toDouble(), scoreStyle(avgNut)) else CellValue.Text("N/D", STYLE_TEXT),
+            CellValue.Num(dietSummary.evaluatedItemsCount.toDouble(), STYLE_QTY),
+            CellValue.Num(dietSummary.nova1Pct / 100.0, STYLE_PCT),
+            CellValue.Num(dietSummary.nova4Pct / 100.0, STYLE_PCT)
+        )
+        rows.add(emptyList())
+
+        // Bloque 3: Gasto por Categoría
         rows += listOf(
             CellValue.Text("Gasto por Categoría", STYLE_SECTION),
             CellValue.Text("", STYLE_SECTION),
@@ -128,9 +180,9 @@ object ExcelExporter {
             CellValue.Text("Total (€)", STYLE_HEADER),
             CellValue.Text("% del Gasto", STYLE_HEADER)
         )
-        val catStartRow = rows.size + 1 // 8
-        val catEndRow = catStartRow + ExpenseCategory.entries.size - 1 // 19
-        val catTotalRow = catEndRow + 1 // 20
+        val catStartRow = rows.size + 1
+        val catEndRow = catStartRow + ExpenseCategory.entries.size - 1
+        val catTotalRow = catEndRow + 1
         val itemsCatSum = allItems.sumOf { it.totalPrice }.takeIf { it > 0.0 } ?: 1.0
 
         ExpenseCategory.entries.forEachIndexed { idx, cat ->
@@ -145,9 +197,9 @@ object ExcelExporter {
 
             rows += listOf(
                 CellValue.Text(cat.displayName, sTxt),
-                if (hasItems) CellValue.Formula("COUNTIF(Detalle_Productos!\$H\$2:\$H\$$itemLastRow,A$rNum)", catItems.size.toDouble(), sQty)
+                if (hasItems) CellValue.Formula("COUNTIF(Detalle_Productos!\$I\$2:\$I\$$itemLastRow,A$rNum)", catItems.size.toDouble(), sQty)
                 else CellValue.Num(0.0, sQty),
-                if (hasItems) CellValue.Formula("SUMIF(Detalle_Productos!\$H\$2:\$H\$$itemLastRow,A$rNum,Detalle_Productos!\$N\$2:\$N\$$itemLastRow)", catSum, sEur)
+                if (hasItems) CellValue.Formula("SUMIF(Detalle_Productos!\$I\$2:\$I\$$itemLastRow,A$rNum,Detalle_Productos!\$O\$2:\$O\$$itemLastRow)", catSum, sEur)
                 else CellValue.Num(0.0, sEur),
                 if (hasItems) CellValue.Formula("IF(\$C\$$catTotalRow=0,0,C$rNum/\$C\$$catTotalRow)", catSum / itemsCatSum, sPct)
                 else CellValue.Num(0.0, sPct)
@@ -161,7 +213,7 @@ object ExcelExporter {
         )
         rows.add(emptyList())
 
-        // Monthly breakdown
+        // Bloque 4: Gasto por Mes (Fórmulas vivas COUNTIF/SUMIF)
         rows += listOf(
             CellValue.Text("Gasto por Mes", STYLE_SECTION),
             CellValue.Text("", STYLE_SECTION),
@@ -183,21 +235,26 @@ object ExcelExporter {
                 CellValue.Num(0.0, STYLE_EUR)
             )
         } else {
+            val monthStartRow = rows.size + 1
             byMonth.entries.forEachIndexed { idx, (month, list) ->
+                val rNum = monthStartRow + idx
                 val sum = round2(list.sumOf { it.total })
                 val avg = round2(sum / list.size)
                 val zebra = idx % 2 == 1
+                val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
+                val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
+                val sEur = if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR
                 rows += listOf(
-                    CellValue.Text(month, if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT),
-                    CellValue.Num(list.size.toDouble(), if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY),
-                    CellValue.Num(sum, if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR),
-                    CellValue.Num(avg, if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR)
+                    CellValue.Text(month, sTxt),
+                    CellValue.Formula("COUNTIF(Facturas!\$C\$2:\$C\$$receiptLastRow,A$rNum)", list.size.toDouble(), sQty),
+                    CellValue.Formula("SUMIF(Facturas!\$C\$2:\$C\$$receiptLastRow,A$rNum,Facturas!\$N\$2:\$N\$$receiptLastRow)", sum, sEur),
+                    CellValue.Formula("IF(B$rNum=0,0,C$rNum/B$rNum)", avg, sEur)
                 )
             }
         }
         rows.add(emptyList())
 
-        // Merchant breakdown
+        // Bloque 5: Gasto por Comercio (Fórmulas vivas COUNTIF/SUMIF)
         rows += listOf(
             CellValue.Text("Gasto por Comercio", STYLE_SECTION),
             CellValue.Text("", STYLE_SECTION),
@@ -213,43 +270,50 @@ object ExcelExporter {
         val byMerchant = receipts.groupBy { it.merchantName }
             .entries.sortedByDescending { e -> e.value.sumOf { it.total } }
         val denom = totalSpent.takeIf { it > 0.0 } ?: 1.0
+        val merchStartRow = rows.size + 1
         byMerchant.forEachIndexed { idx, (merchant, list) ->
+            val rNum = merchStartRow + idx
             val sum = round2(list.sumOf { it.total })
             val zebra = idx % 2 == 1
+            val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
+            val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
+            val sEur = if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR
+            val sPct = if (zebra) STYLE_ZEBRA_PCT else STYLE_PCT
             rows += listOf(
-                CellValue.Text(merchant, if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT),
-                CellValue.Num(list.size.toDouble(), if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY),
-                CellValue.Num(sum, if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR),
-                CellValue.Num(sum / denom, if (zebra) STYLE_ZEBRA_PCT else STYLE_PCT)
+                CellValue.Text(merchant, sTxt),
+                CellValue.Formula("COUNTIF(Facturas!\$E\$2:\$E\$$receiptLastRow,A$rNum)", list.size.toDouble(), sQty),
+                CellValue.Formula("SUMIF(Facturas!\$E\$2:\$E\$$receiptLastRow,A$rNum,Facturas!\$N\$2:\$N\$$receiptLastRow)", sum, sEur),
+                CellValue.Formula("IF(\$A\$4=0,0,C$rNum/\$A\$4)", sum / denom, sPct)
             )
         }
 
         return SheetSpec(
             name = "Resumen",
             rows = rows,
-            colWidths = listOf(34, 16, 18, 18, 18)
+            colWidths = listOf(36, 18, 20, 22, 18)
         )
     }
 
     private fun buildReceiptsSheet(receipts: List<Receipt>): SheetSpec {
         val rows = mutableListOf<List<CellValue>>()
         rows += listOf(
-            CellValue.Text("ID", STYLE_HEADER),
-            CellValue.Text("Fecha", STYLE_HEADER),
-            CellValue.Text("Hora", STYLE_HEADER),
-            CellValue.Text("Supermercado", STYLE_HEADER),
-            CellValue.Text("Tienda / Sucursal", STYLE_HEADER),
-            CellValue.Text("Dirección", STYLE_HEADER),
-            CellValue.Text("Ciudad", STYLE_HEADER),
-            CellValue.Text("Tipo", STYLE_HEADER),
-            CellValue.Text("Método Pago", STYLE_HEADER),
-            CellValue.Text("Subtotal (€)", STYLE_HEADER),
-            CellValue.Text("IVA (€)", STYLE_HEADER),
-            CellValue.Text("Descuentos (€)", STYLE_HEADER),
-            CellValue.Text("Total (€)", STYLE_HEADER),
-            CellValue.Text("Motor IA", STYLE_HEADER),
-            CellValue.Text("Estado", STYLE_HEADER),
-            CellValue.Text("Enlace Drive", STYLE_HEADER)
+            CellValue.Text("ID", STYLE_HEADER),                  // A
+            CellValue.Text("Fecha", STYLE_HEADER),               // B
+            CellValue.Text("Mes (YYYY-MM)", STYLE_HEADER),       // C
+            CellValue.Text("Hora", STYLE_HEADER),                // D
+            CellValue.Text("Supermercado", STYLE_HEADER),        // E
+            CellValue.Text("Tienda / Sucursal", STYLE_HEADER),   // F
+            CellValue.Text("Dirección", STYLE_HEADER),           // G
+            CellValue.Text("Ciudad", STYLE_HEADER),              // H
+            CellValue.Text("Tipo", STYLE_HEADER),                // I
+            CellValue.Text("Método Pago", STYLE_HEADER),         // J
+            CellValue.Text("Subtotal (€)", STYLE_HEADER),        // K
+            CellValue.Text("IVA (€)", STYLE_HEADER),             // L
+            CellValue.Text("Descuentos (€)", STYLE_HEADER),      // M
+            CellValue.Text("Total (€)", STYLE_HEADER),           // N
+            CellValue.Text("Motor IA", STYLE_HEADER),            // O
+            CellValue.Text("Estado", STYLE_HEADER),              // P
+            CellValue.Text("Foto Drive", STYLE_HEADER)           // Q
         )
 
         receipts.forEachIndexed { idx, r ->
@@ -257,9 +321,20 @@ object ExcelExporter {
             val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
             val sEur = if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR
             val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
+            val linkCell: CellValue = if (!r.drivePhotoLink.isNullOrBlank()) {
+                val safeUrl = r.drivePhotoLink.replace("\"", "\"\"")
+                CellValue.Formula(
+                    expr = """HYPERLINK("$safeUrl","Ver foto")""",
+                    style = sTxt,
+                    cachedText = "Ver foto"
+                )
+            } else {
+                CellValue.Text("", sTxt)
+            }
             rows += listOf(
                 CellValue.Num(r.id.toDouble(), sQty),
                 CellValue.Text(r.dateIso, sTxt),
+                CellValue.Text(r.monthKey, sTxt),
                 CellValue.Text(r.timeStr, sTxt),
                 CellValue.Text(r.merchantName, sTxt),
                 CellValue.Text(r.storeBranch, sTxt),
@@ -273,7 +348,7 @@ object ExcelExporter {
                 CellValue.Num(r.total, sEur),
                 CellValue.Text(r.analysisEngine, sTxt),
                 CellValue.Text(if (r.needsReview) "Revisar" else "Cuadrado", sTxt),
-                CellValue.Text(r.drivePhotoLink ?: "", sTxt)
+                linkCell
             )
         }
 
@@ -283,16 +358,17 @@ object ExcelExporter {
                 CellValue.Text("TOTAL", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("${receipts.size} facturas", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
-                CellValue.Formula("SUM(J2:J$lastRow)", round2(receipts.sumOf { it.subtotal ?: 0.0 }), STYLE_TOTAL_EUR),
-                CellValue.Formula("SUM(K2:K$lastRow)", round2(receipts.sumOf { it.taxTotal ?: 0.0 }), STYLE_TOTAL_EUR),
-                CellValue.Formula("SUM(L2:L$lastRow)", round2(receipts.sumOf { it.discountTotal }), STYLE_TOTAL_EUR),
-                CellValue.Formula("SUM(M2:M$lastRow)", round2(receipts.sumOf { it.total }), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(K2:K$lastRow)", round2(receipts.sumOf { it.subtotal ?: 0.0 }), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(L2:L$lastRow)", round2(receipts.sumOf { it.taxTotal ?: 0.0 }), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(M2:M$lastRow)", round2(receipts.sumOf { it.discountTotal }), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(N2:N$lastRow)", round2(receipts.sumOf { it.total }), STYLE_TOTAL_EUR),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT)
@@ -302,34 +378,34 @@ object ExcelExporter {
         return SheetSpec(
             name = "Facturas",
             rows = rows,
-            colWidths = listOf(8, 13, 8, 18, 22, 28, 14, 18, 18, 14, 12, 15, 14, 18, 12, 36),
+            colWidths = listOf(8, 13, 13, 8, 18, 22, 28, 14, 18, 18, 14, 12, 15, 14, 18, 12, 16),
             freezeTopRow = true,
-            autoFilterRef = "A1:P${max(1, receipts.size + 1)}"
+            autoFilterRef = "A1:Q${max(1, receipts.size + 1)}"
         )
     }
 
     /**
-     * Nota: Columna H (índice 7) es Categoría y Columna N (índice 13) es Total Línea (€).
-     * Las fórmulas COUNTIF/SUMIF de la hoja Resumen apuntan exactamente a $H$ y $N$.
+     * Columna I = Categoría, Columna O = Total Línea (€).
      */
     private fun buildItemsSheet(receipts: List<Receipt>): SheetSpec {
         val rows = mutableListOf<List<CellValue>>()
         rows += listOf(
-            CellValue.Text("ID Factura", STYLE_HEADER),      // A
-            CellValue.Text("Fecha", STYLE_HEADER),           // B
-            CellValue.Text("Supermercado", STYLE_HEADER),    // C
-            CellValue.Text("Tienda", STYLE_HEADER),          // D
-            CellValue.Text("Ciudad", STYLE_HEADER),          // E
-            CellValue.Text("Producto (Ticket)", STYLE_HEADER), // F
-            CellValue.Text("Producto (Normalizado)", STYLE_HEADER), // G
-            CellValue.Text("Categoría", STYLE_HEADER),       // H
-            CellValue.Text("Subcategoría", STYLE_HEADER),    // I
-            CellValue.Text("Cantidad", STYLE_HEADER),        // J
-            CellValue.Text("Unidad", STYLE_HEADER),          // K
-            CellValue.Text("Precio Unit. (€)", STYLE_HEADER), // L
-            CellValue.Text("Descuento (€)", STYLE_HEADER),   // M
-            CellValue.Text("Total Línea (€)", STYLE_HEADER), // N
-            CellValue.Text("IVA (%)", STYLE_HEADER)          // O
+            CellValue.Text("ID Factura", STYLE_HEADER),           // A
+            CellValue.Text("Fecha", STYLE_HEADER),                // B
+            CellValue.Text("Mes (YYYY-MM)", STYLE_HEADER),        // C
+            CellValue.Text("Supermercado", STYLE_HEADER),         // D
+            CellValue.Text("Tienda", STYLE_HEADER),               // E
+            CellValue.Text("Ciudad", STYLE_HEADER),               // F
+            CellValue.Text("Producto (Ticket)", STYLE_HEADER),    // G
+            CellValue.Text("Producto (Normalizado)", STYLE_HEADER), // H
+            CellValue.Text("Categoría", STYLE_HEADER),            // I
+            CellValue.Text("Subcategoría", STYLE_HEADER),         // J
+            CellValue.Text("Cantidad", STYLE_HEADER),             // K
+            CellValue.Text("Unidad", STYLE_HEADER),               // L
+            CellValue.Text("Precio Unit. (€)", STYLE_HEADER),     // M
+            CellValue.Text("Descuento (€)", STYLE_HEADER),        // N
+            CellValue.Text("Total Línea (€)", STYLE_HEADER),      // O
+            CellValue.Text("IVA (%)", STYLE_HEADER)               // P
         )
 
         var rowIdx = 0
@@ -344,6 +420,7 @@ object ExcelExporter {
                 rows += listOf(
                     CellValue.Num(r.id.toDouble(), sQty),
                     CellValue.Text(r.dateIso, sTxt),
+                    CellValue.Text(r.monthKey, sTxt),
                     CellValue.Text(r.merchantName, sTxt),
                     CellValue.Text(r.storeBranch, sTxt),
                     CellValue.Text(r.city, sTxt),
@@ -369,6 +446,7 @@ object ExcelExporter {
             rows += listOf(
                 CellValue.Text("TOTAL", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("$rowIdx artículos", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
@@ -379,8 +457,8 @@ object ExcelExporter {
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
                 CellValue.Text("", STYLE_TOTAL_TEXT),
-                CellValue.Formula("SUM(M2:M$lastRow)", round2(totalDiscounts), STYLE_TOTAL_EUR),
-                CellValue.Formula("SUM(N2:N$lastRow)", round2(totalAmount), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(N2:N$lastRow)", round2(totalDiscounts), STYLE_TOTAL_EUR),
+                CellValue.Formula("SUM(O2:O$lastRow)", round2(totalAmount), STYLE_TOTAL_EUR),
                 CellValue.Text("", STYLE_TOTAL_TEXT)
             )
         }
@@ -388,9 +466,9 @@ object ExcelExporter {
         return SheetSpec(
             name = "Detalle_Productos",
             rows = rows,
-            colWidths = listOf(11, 13, 18, 22, 13, 28, 32, 28, 22, 11, 9, 15, 14, 15, 10),
+            colWidths = listOf(11, 13, 13, 18, 22, 13, 28, 32, 28, 22, 11, 9, 15, 14, 15, 10),
             freezeTopRow = true,
-            autoFilterRef = "A1:O${max(1, rowIdx + 1)}"
+            autoFilterRef = "A1:P${max(1, rowIdx + 1)}"
         )
     }
 
@@ -405,7 +483,7 @@ object ExcelExporter {
             CellValue.Text("Productos", STYLE_HEADER),
             CellValue.Text("Ticket Medio (€)", STYLE_HEADER),
             CellValue.Text("Total Gastado (€)", STYLE_HEADER),
-            CellValue.Text("% del Total", STYLE_HEADER)
+            CellValue.Text("% Total", STYLE_HEADER)
         )
 
         val totalGlobal = receipts.sumOf { it.total }.takeIf { it > 0.0 } ?: 1.0
@@ -520,13 +598,14 @@ object ExcelExporter {
             val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
             val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
             val n = row.nutrition
+            val sScore = scoreStyle(n.healthScore)
             rows += listOf(
                 CellValue.Text(row.item.normalizedName, sTxt),
                 CellValue.Text(row.merchant, sTxt),
                 CellValue.Text(row.item.category.displayName, sTxt),
                 CellValue.Text(n.foodGroup.displayName, sTxt),
-                CellValue.Num(n.healthScore.toDouble(), sQty),
-                CellValue.Text(n.tier.labelEs, sTxt),
+                CellValue.Num(n.healthScore.toDouble(), sScore),
+                CellValue.Text(n.tier.labelEs, sScore),
                 CellValue.Text(n.nutriScoreGrade ?: "N/D", sTxt),
                 if (n.novaGroup != null) CellValue.Num(n.novaGroup.toDouble(), sQty) else CellValue.Text("N/D", sTxt),
                 CellValue.Num(n.additives.size.toDouble(), sQty),
@@ -539,6 +618,29 @@ object ExcelExporter {
             )
         }
 
+        if (sorted.isNotEmpty()) {
+            val lastRow = sorted.size + 1
+            val avgScore = round2(sorted.map { it.nutrition.healthScore }.average())
+            val totalPurchases = sorted.sumOf { it.count }.toDouble()
+            rows += listOf(
+                CellValue.Text("PROMEDIO / TOTAL", STYLE_TOTAL_TEXT),
+                CellValue.Text("${sorted.size} productos", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Formula("AVERAGE(E2:E$lastRow)", avgScore, STYLE_TOTAL_QTY),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Formula("SUM(O2:O$lastRow)", totalPurchases, STYLE_TOTAL_QTY)
+            )
+        }
+
         return SheetSpec(
             name = "Nutricion_Cesta",
             rows = rows,
@@ -546,6 +648,86 @@ object ExcelExporter {
             freezeTopRow = true,
             autoFilterRef = "A1:O${max(1, sorted.size + 1)}"
         )
+    }
+
+    private fun buildPriceComparisonSheet(receipts: List<Receipt>): SheetSpec {
+        val priceReport = PriceIntelligenceEngine.analyze(receipts)
+        val rows = mutableListOf<List<CellValue>>()
+        rows += listOf(
+            CellValue.Text("Producto", STYLE_HEADER),             // A
+            CellValue.Text("Unidad", STYLE_HEADER),               // B
+            CellValue.Text("Nº Compras", STYLE_HEADER),           // C
+            CellValue.Text("Súper Más Barato", STYLE_HEADER),     // D
+            CellValue.Text("Precio Mín. (€)", STYLE_HEADER),      // E
+            CellValue.Text("Precio Máx. (€)", STYLE_HEADER),      // F
+            CellValue.Text("Precio Medio (€)", STYLE_HEADER),     // G
+            CellValue.Text("Último Precio (€)", STYLE_HEADER),    // H
+            CellValue.Text("Inflación (%)", STYLE_HEADER),        // I
+            CellValue.Text("Ahorro/compra (€)", STYLE_HEADER)     // J
+        )
+
+        priceReport.series.forEachIndexed { idx, s ->
+            val zebra = idx % 2 == 1
+            val sTxt = if (zebra) STYLE_ZEBRA_TEXT else STYLE_TEXT
+            val sQty = if (zebra) STYLE_ZEBRA_QTY else STYLE_QTY
+            val sEur = if (zebra) STYLE_ZEBRA_EUR else STYLE_EUR
+            val sPct = if (zebra) STYLE_ZEBRA_PCT else STYLE_PCT
+            val inflStyle = when {
+                s.inflationPercent >= 8.0 -> STYLE_PCT_BAD
+                s.inflationPercent > 1.0 -> STYLE_PCT_MEDIOCRE
+                s.inflationPercent < -1.0 -> STYLE_PCT_EXCELLENT
+                else -> sPct
+            }
+
+            rows += listOf(
+                CellValue.Text(s.displayName, sTxt),
+                CellValue.Text(s.unit, sTxt),
+                CellValue.Num(s.points.size.toDouble(), sQty),
+                CellValue.Text(s.cheapestMerchant, sTxt),
+                CellValue.Num(s.minPrice, sEur),
+                CellValue.Num(s.maxPrice, sEur),
+                CellValue.Num(s.avgPrice, sEur),
+                CellValue.Num(s.latestPrice, sEur),
+                CellValue.Num(s.inflationPercent / 100.0, inflStyle),
+                CellValue.Num(s.potentialSavingsPerPurchase, sEur)
+            )
+        }
+
+        if (priceReport.series.isNotEmpty()) {
+            val lastRow = priceReport.series.size + 1
+            rows += listOf(
+                CellValue.Text("RESUMEN", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("${priceReport.trackedProductsCount} productos", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text("", STYLE_TOTAL_TEXT),
+                CellValue.Text(
+                    priceReport.averageInflationPercent?.let {
+                        String.format(Locale.forLanguageTag("es-ES"), "%+.1f%% media", it)
+                    } ?: "N/D",
+                    STYLE_TOTAL_TEXT
+                ),
+                CellValue.Formula("SUM(J2:J$lastRow)", priceReport.estimatedMonthlySavingsEur, STYLE_TOTAL_EUR)
+            )
+        }
+
+        return SheetSpec(
+            name = "Comparador_Precios",
+            rows = rows,
+            colWidths = listOf(30, 9, 12, 20, 15, 15, 16, 16, 14, 17),
+            freezeTopRow = true,
+            autoFilterRef = "A1:J${max(1, priceReport.series.size + 1)}"
+        )
+    }
+
+    private fun scoreStyle(score: Int): Int = when {
+        score >= 75 -> STYLE_SCORE_EXCELLENT
+        score >= 50 -> STYLE_SCORE_GOOD
+        score >= 25 -> STYLE_SCORE_MEDIOCRE
+        else -> STYLE_SCORE_BAD
     }
 
     private fun writeZipEntry(zip: ZipOutputStream, name: String, content: String) {
@@ -601,18 +783,26 @@ object ExcelExporter {
     <numFmt numFmtId="165" formatCode="0.###"/>
     <numFmt numFmtId="166" formatCode="0.0%"/>
   </numFmts>
-  <fonts count="4">
+  <fonts count="8">
     <font><sz val="11"/><color rgb="FF1F2937"/><name val="Calibri"/></font>
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><b/><sz val="14"/><color rgb="FFD95D39"/><name val="Calibri"/></font>
     <font><b/><sz val="11"/><color rgb="FF1F2937"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF1B4332"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF386641"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF92400E"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF9B2226"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="5">
+  <fills count="9">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFD95D39"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFF3EE"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFAF8F5"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFD8EFE2"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE9F5DB"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF3D1"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFE5DC"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -632,7 +822,7 @@ object ExcelExporter {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="15">
+  <cellXfs count="22">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
@@ -648,6 +838,13 @@ object ExcelExporter {
     <xf numFmtId="164" fontId="3" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
     <xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
     <xf numFmtId="165" fontId="3" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="4" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="5" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="166" fontId="4" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="166" fontId="6" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="166" fontId="7" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
   </cellXfs>
 </styleSheet>"""
 
@@ -682,7 +879,11 @@ object ExcelExporter {
                             append("""<c r="$ref" s="${cell.style}"><v>${formatNum(cell.v)}</v></c>""")
                         }
                         is CellValue.Formula -> {
-                            append("""<c r="$ref" s="${cell.style}"><f>${escapeXml(cell.expr)}</f><v>${formatNum(cell.cached)}</v></c>""")
+                            if (cell.cachedText != null) {
+                                append("""<c r="$ref" t="str" s="${cell.style}"><f>${escapeXml(cell.expr)}</f><v>${escapeXml(cell.cachedText)}</v></c>""")
+                            } else {
+                                append("""<c r="$ref" s="${cell.style}"><f>${escapeXml(cell.expr)}</f><v>${formatNum(cell.cached)}</v></c>""")
+                            }
                         }
                     }
                 }

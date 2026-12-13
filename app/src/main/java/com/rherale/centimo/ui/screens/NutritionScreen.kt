@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
@@ -77,11 +78,13 @@ fun NutritionScreen(
     syncProgress: NutritionSyncProgress,
     aiCoachingReport: AiDietCoachingReport?,
     isGeneratingAiCoach: Boolean,
+    shoppingPendingCount: Int = 0,
     onSelectWindow: (DietWindow) -> Unit,
     onToggleExcludeShared: (Boolean) -> Unit,
     onEnrichAllPending: () -> Unit,
     onScanStandaloneBarcode: () -> Unit,
     onGenerateAiCoaching: () -> Unit,
+    onOpenShoppingList: () -> Unit = {},
     onOpenStapleNutrition: (StapleImprovementItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -128,6 +131,14 @@ fun NutritionScreen(
                         selected = excludeSharedHousehold,
                         onClick = { onToggleExcludeShared(!excludeSharedHousehold) },
                         label = { Text("Solo uso personal") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenShoppingList,
+                        leadingIcon = { Icon(Icons.Outlined.ShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(if (shoppingPendingCount > 0) "Lista ($shoppingPendingCount)" else "Lista compra") }
                     )
                 }
             }

@@ -13,8 +13,12 @@ import com.rherale.centimo.ai.MlKitOcrEngine
 import com.rherale.centimo.ai.ModelDownloadManager
 import com.rherale.centimo.ai.NutritionInsightPrompts
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
+import com.rherale.centimo.ai.SpanishDeterministicParser
+import com.rherale.centimo.analytics.SmartShoppingListEngine
+import com.rherale.centimo.analytics.StoreGeocoder
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.data.DriveSyncMode
+import com.rherale.centimo.data.PdfTicketRenderer
 import com.rherale.centimo.data.ReceiptDatabase
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
@@ -25,18 +29,23 @@ import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.BatchProgress
+import com.rherale.centimo.domain.BudgetEntry
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.DietWindowReport
 import com.rherale.centimo.domain.DownloadState
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.GeocodedStoreLocation
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.NutritionSyncProgress
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.domain.ShoppingItemSource
+import com.rherale.centimo.domain.ShoppingListItem
 import com.rherale.centimo.domain.StapleImprovementItem
+import com.rherale.centimo.widget.CentimoHomeWidgetProvider
 import com.rherale.centimo.domain.SyncProgress
 import com.rherale.centimo.drive.AppsScriptDriveSyncManager
 import com.rherale.centimo.drive.DriveAuthOutcome
@@ -82,12 +91,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val updateManager = AppUpdateManager(application)
     private val offClient = OpenFoodFactsClient()
     private val nutritionCoordinator = NutritionCoordinator(repository, offClient)
+    private val pdfRenderer = PdfTicketRenderer(application)
+    private val storeGeocoder = StoreGeocoder(application, repository)
 
     val installedSha1: String = GoogleDriveAuthManager.getSigningCertSha1(application)
 
     val receipts: StateFlow<List<Receipt>> = repository.receipts
     val categoryRules: StateFlow<List<CategoryRule>> = repository.categoryRules
     val nutritionByKey: StateFlow<Map<String, ProductNutrition>> = repository.nutritionByKey
+    val budgets: StateFlow<List<BudgetEntry>> = repository.budgets
+    val shoppingList: StateFlow<List<ShoppingListItem>> = repository.shoppingList
+    val storeLocations: StateFlow<Map<String, GeocodedStoreLocation>> = repository.storeLocations
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -100,6 +114,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _nutritionSyncProgress = MutableStateFlow(NutritionSyncProgress())
     val nutritionSyncProgress: StateFlow<NutritionSyncProgress> = _nutritionSyncProgress.asStateFlow()
+
+    private val _isGeocodingStores = MutableStateFlow(false)
+    val isGeocodingStores: StateFlow<Boolean> = _isGeocodingStores.asStateFlow()
+
+    private val _pendingQuickScanEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val pendingQuickScanEvents: SharedFlow<Unit> = _pendingQuickScanEvents.asSharedFlow()
 
     private val _selectedDietWindow = MutableStateFlow(DietWindow.DAYS_30)
     val selectedDietWindow: StateFlow<DietWindow> = _selectedDietWindow.asStateFlow()
@@ -191,6 +211,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     categoryRules = categoryRules.value
                 )
                 val newId = repository.insertReceipt(receipt)
+                CentimoHomeWidgetProvider.requestUpdate(getApplication())
                 _statusMessage.value = "Factura guardada: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
                 _navigateToReceiptEvents.tryEmit(newId)
                 if (s.nutritionLookupEnabled) {
@@ -198,6 +219,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         receipt.items.filter { it.category.isFoodCategory && it.totalPrice > 0.0 }.forEach { item ->
                             runCatching { nutritionCoordinator.enrichItem(receipt.merchantName, item, allowNetwork = true) }
                         }
+                        CentimoHomeWidgetProvider.requestUpdate(getApplication())
                     }
                 }
             } catch (t: Throwable) {
@@ -256,6 +278,110 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     failed++
                 }
             }
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
+            _batchProgress.value = BatchProgress(
+                isRunning = false,
+                title = "Importación completada",
+                current = total,
+                total = total,
+                importedCount = imported,
+                skippedDuplicates = skipped,
+                reviewNeededCount = review,
+                failedCount = failed,
+                completedMessage = "$imported facturas añadidas, $skipped duplicadas, $review por revisar."
+            )
+        }
+    }
+
+    fun triggerQuickScanFromWidget() {
+        _pendingQuickScanEvents.tryEmit(Unit)
+    }
+
+    fun importPdfUri(uri: Uri) {
+        viewModelScope.launch {
+            _isAnalyzingSingle.value = true
+            try {
+                val (jpegFile, pdfSha256) = pdfRenderer.renderPdfUriToManagedJpeg(uri)
+                if (repository.hasSha256(pdfSha256)) {
+                    jpegFile.delete()
+                    _statusMessage.value = "Este ticket PDF ya había sido importado anteriormente."
+                    return@launch
+                }
+                val s = settings.value
+                val receipt = coordinator.analyzeImageFile(
+                    imageFile = jpegFile,
+                    imageSha256 = pdfSha256,
+                    activeModelId = s.activeModelId,
+                    analysisMode = s.analysisMode,
+                    accelerator = s.accelerator,
+                    categoryRules = categoryRules.value
+                )
+                val newId = repository.insertReceipt(receipt)
+                CentimoHomeWidgetProvider.requestUpdate(getApplication())
+                _statusMessage.value = "PDF importado: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
+                _navigateToReceiptEvents.tryEmit(newId)
+            } catch (t: Throwable) {
+                _statusMessage.value = "Error leyendo ticket PDF: ${t.message}"
+            } finally {
+                _isAnalyzingSingle.value = false
+            }
+        }
+    }
+
+    fun importSharedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            val single = uris.first()
+            if (pdfRenderer.isPdfUri(single)) importPdfUri(single) else scanSingleImageUri(single)
+            return
+        }
+        viewModelScope.launch {
+            val total = uris.size
+            var imported = 0
+            var skipped = 0
+            var review = 0
+            var failed = 0
+            val s = settings.value
+
+            uris.forEachIndexed { idx, uri ->
+                _batchProgress.value = BatchProgress(
+                    isRunning = true,
+                    title = "Importando archivos compartidos (${idx + 1}/$total)",
+                    current = idx + 1,
+                    total = total,
+                    importedCount = imported,
+                    skippedDuplicates = skipped,
+                    reviewNeededCount = review,
+                    failedCount = failed,
+                    currentLabel = "Archivo ${idx + 1}"
+                )
+                try {
+                    val (file, sha256) = if (pdfRenderer.isPdfUri(uri)) {
+                        pdfRenderer.renderPdfUriToManagedJpeg(uri)
+                    } else {
+                        coordinator.copyUriToManagedFile(uri)
+                    }
+                    if (repository.hasSha256(sha256)) {
+                        file.delete()
+                        skipped++
+                    } else {
+                        val receipt = coordinator.analyzeImageFile(
+                            imageFile = file,
+                            imageSha256 = sha256,
+                            activeModelId = s.activeModelId,
+                            analysisMode = s.analysisMode,
+                            accelerator = s.accelerator,
+                            categoryRules = categoryRules.value
+                        )
+                        repository.insertReceipt(receipt)
+                        imported++
+                        if (receipt.needsReview) review++
+                    }
+                } catch (_: Throwable) {
+                    failed++
+                }
+            }
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
             _batchProgress.value = BatchProgress(
                 isRunning = false,
                 title = "Importación completada",
@@ -1060,6 +1186,119 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         _shareIntentEvents.tryEmit(intent)
+    }
+
+    // --- Presupuestos, Lista inteligente, Bizum Share y Geocodificación Mapa ---
+
+    fun saveBudget(key: String, monthlyLimitEur: Double) {
+        viewModelScope.launch {
+            if (monthlyLimitEur <= 0.0) {
+                repository.deleteBudget(key)
+            } else {
+                repository.upsertBudget(key, monthlyLimitEur)
+            }
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
+            _statusMessage.value = "Presupuesto actualizado."
+        }
+    }
+
+    fun deleteBudget(key: String) {
+        viewModelScope.launch {
+            repository.deleteBudget(key)
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
+        }
+    }
+
+    fun generateSmartShoppingSuggestions() {
+        viewModelScope.launch {
+            val suggestions = SmartShoppingListEngine.generateSuggestions(
+                receipts = receipts.value,
+                nutritionByKey = nutritionByKey.value,
+                existingList = shoppingList.value,
+                excludeSharedHousehold = settings.value.excludeSharedReceiptsInDiet
+            )
+            if (suggestions.isEmpty()) {
+                _statusMessage.value = "Tu lista ya cubre todas las reposiciones y sugerencias actuales."
+            } else {
+                repository.insertShoppingItems(suggestions)
+                _statusMessage.value = "Añadidas ${suggestions.size} sugerencias inteligentes a tu lista."
+            }
+        }
+    }
+
+    fun addManualShoppingItem(name: String, category: ExpenseCategory) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        val inferred = SpanishDeterministicParser.categorizeProduct(clean, clean, 1.0, categoryRules.value).first
+        viewModelScope.launch {
+            repository.insertShoppingItems(
+                listOf(
+                    ShoppingListItem(
+                        name = clean,
+                        category = if (inferred != ExpenseCategory.DESPENSA_PASTA) inferred else category,
+                        source = ShoppingItemSource.MANUAL
+                    )
+                )
+            )
+        }
+    }
+
+    fun toggleShoppingItem(id: Long, checked: Boolean) {
+        viewModelScope.launch { repository.toggleShoppingItem(id, checked) }
+    }
+
+    fun deleteShoppingItem(id: Long) {
+        viewModelScope.launch { repository.deleteShoppingItem(id) }
+    }
+
+    fun clearCheckedShoppingItems() {
+        viewModelScope.launch { repository.clearCheckedShoppingItems() }
+    }
+
+    fun shareShoppingList() {
+        val pending = shoppingList.value.filter { !it.isChecked }
+        if (pending.isEmpty()) {
+            _statusMessage.value = "No hay productos pendientes en tu lista de la compra."
+            return
+        }
+        val text = buildString {
+            appendLine("🛒 Lista de la compra (Céntimo)")
+            pending.groupBy { it.category }.forEach { (cat, list) ->
+                appendLine("\n${cat.emoji} ${cat.displayName}:")
+                list.forEach { appendLine("☐ ${it.name}") }
+            }
+        }
+        shareText(text, "Compartir lista de la compra")
+    }
+
+    fun shareText(text: String, chooserTitle: String = "Compartir resumen") {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        _shareIntentEvents.tryEmit(chooser)
+    }
+
+    fun geocodeAllStores() {
+        if (_isGeocodingStores.value) return
+        viewModelScope.launch {
+            _isGeocodingStores.value = true
+            try {
+                val count = storeGeocoder.geocodeMissingStores(receipts.value)
+                _statusMessage.value = if (count > 0) {
+                    "Ubicadas $count tiendas nuevas en el mapa."
+                } else {
+                    "Todas las direcciones disponibles ya están ubicadas."
+                }
+            } catch (t: Throwable) {
+                _statusMessage.value = "No se pudieron geocodificar algunas tiendas: ${t.message}"
+            } finally {
+                _isGeocodingStores.value = false
+            }
+        }
     }
 
     override fun onCleared() {

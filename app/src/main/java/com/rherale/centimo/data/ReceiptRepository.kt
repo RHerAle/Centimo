@@ -1,10 +1,13 @@
 package com.rherale.centimo.data
 
 import com.rherale.centimo.domain.AiDietCoachingReport
+import com.rherale.centimo.domain.BudgetEntry
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.GeocodedStoreLocation
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.domain.ShoppingListItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,10 +28,22 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
     private val _nutritionByKey = MutableStateFlow<Map<String, ProductNutrition>>(emptyMap())
     val nutritionByKey: StateFlow<Map<String, ProductNutrition>> = _nutritionByKey.asStateFlow()
 
+    private val _budgets = MutableStateFlow<List<BudgetEntry>>(emptyList())
+    val budgets: StateFlow<List<BudgetEntry>> = _budgets.asStateFlow()
+
+    private val _shoppingList = MutableStateFlow<List<ShoppingListItem>>(emptyList())
+    val shoppingList: StateFlow<List<ShoppingListItem>> = _shoppingList.asStateFlow()
+
+    private val _storeLocations = MutableStateFlow<Map<String, GeocodedStoreLocation>>(emptyMap())
+    val storeLocations: StateFlow<Map<String, GeocodedStoreLocation>> = _storeLocations.asStateFlow()
+
     suspend fun loadAll() = withContext(Dispatchers.IO) {
         _receipts.value = db.getAllReceipts()
         _categoryRules.value = db.getAllCategoryRules()
         _nutritionByKey.value = db.getAllNutritionCache()
+        _budgets.value = db.getAllBudgets()
+        _shoppingList.value = db.getAllShoppingListItems()
+        _storeLocations.value = db.getAllStoreLocations()
     }
 
     suspend fun hasSha256(sha256: String): Boolean = withContext(Dispatchers.IO) {
@@ -78,6 +93,41 @@ class ReceiptRepository(private val db: ReceiptDatabase) {
         withContext(Dispatchers.IO) {
             db.upsertDietInsight(periodKey, basketHash, report)
         }
+
+    suspend fun upsertBudget(key: String, monthlyLimitEur: Double) = withContext(Dispatchers.IO) {
+        db.upsertBudget(key, monthlyLimitEur)
+        _budgets.value = db.getAllBudgets()
+    }
+
+    suspend fun deleteBudget(key: String) = withContext(Dispatchers.IO) {
+        db.deleteBudget(key)
+        _budgets.value = db.getAllBudgets()
+    }
+
+    suspend fun insertShoppingItems(items: List<ShoppingListItem>) = withContext(Dispatchers.IO) {
+        items.forEach { db.insertShoppingItem(it) }
+        _shoppingList.value = db.getAllShoppingListItems()
+    }
+
+    suspend fun toggleShoppingItem(id: Long, checked: Boolean) = withContext(Dispatchers.IO) {
+        db.toggleShoppingItem(id, checked)
+        _shoppingList.value = db.getAllShoppingListItems()
+    }
+
+    suspend fun deleteShoppingItem(id: Long) = withContext(Dispatchers.IO) {
+        db.deleteShoppingItem(id)
+        _shoppingList.value = db.getAllShoppingListItems()
+    }
+
+    suspend fun clearCheckedShoppingItems() = withContext(Dispatchers.IO) {
+        db.clearCheckedShoppingItems()
+        _shoppingList.value = db.getAllShoppingListItems()
+    }
+
+    suspend fun upsertStoreLocation(loc: GeocodedStoreLocation) = withContext(Dispatchers.IO) {
+        db.upsertStoreLocation(loc)
+        _storeLocations.value = _storeLocations.value + (loc.locationKey to loc)
+    }
 
     suspend fun deleteReceipt(receipt: Receipt) = withContext(Dispatchers.IO) {
         db.deleteReceipt(receipt.id)

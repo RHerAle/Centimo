@@ -10,6 +10,7 @@ enum class ReceiptType(val displayName: String, val iconEmoji: String) {
     BAZAR_HOGAR("Bazar / Hogar", "🏠"),
     TIENDA_ROPA("Moda / Complementos", "👕"),
     FARMACIA("Farmacia", "💊"),
+    GASOLINERA("Gasolinera", "⛽"),
     OTROS("Otros", "🧾")
 }
 
@@ -31,11 +32,20 @@ enum class ExpenseCategory(
     HIGIENE_PERSONAL("Higiene y Cuidado Personal", "🧴", 0xFF457B9D, "Higiene"),
     LIMPIEZA_HOGAR("Limpieza y Hogar", "🧹", 0xFF3D7A74, "Limpieza"),
     BAZAR_ROPA_OTROS("Bazar, Ropa y Otros", "🛍️", 0xFF6B5B95, "Bazar y Hogar"),
+    RESTAURACION_BARES("Bares y Restaurantes", "🍽️", 0xFFBC4749, "Restauración"),
+    FARMACIA_SALUD("Farmacia y Parafarmacia", "💊", 0xFF2A9D8F, "Farmacia"),
+    COMBUSTIBLE_TRANSPORTE("Gasolina y Transporte", "⛽", 0xFF4A5568, "Movilidad"),
     DESCUENTOS_PROMOS("Descuentos y Promos", "🏷️", 0xFF5C6B73, "Descuentos");
 
     val isFoodCategory: Boolean
         get() = when (this) {
-            HIGIENE_PERSONAL, LIMPIEZA_HOGAR, BAZAR_ROPA_OTROS, DESCUENTOS_PROMOS -> false
+            HIGIENE_PERSONAL,
+            LIMPIEZA_HOGAR,
+            BAZAR_ROPA_OTROS,
+            RESTAURACION_BARES,
+            FARMACIA_SALUD,
+            COMBUSTIBLE_TRANSPORTE,
+            DESCUENTOS_PROMOS -> false
             else -> true
         }
 
@@ -57,6 +67,9 @@ enum class ExpenseCategory(
                 "SNACK" in normalized || "DULCE" in normalized || "FRUTO" in normalized -> SNACKS_DULCES
                 "HIGIENE" in normalized || "CUIDADO" in normalized -> HIGIENE_PERSONAL
                 "LIMPIEZA" in normalized || "HOGAR" in normalized -> LIMPIEZA_HOGAR
+                "RESTAUR" in normalized || "BAR" in normalized || "CAFE" in normalized || "TAPA" in normalized -> RESTAURACION_BARES
+                "FARMAC" in normalized || "MEDIC" in normalized -> FARMACIA_SALUD
+                "GASOLIN" in normalized || "COMBUST" in normalized || "DIESEL" in normalized || "TRANSP" in normalized -> COMBUSTIBLE_TRANSPORTE
                 "DESC" in normalized || "PROMO" in normalized -> DESCUENTOS_PROMOS
                 "BAZAR" in normalized || "ROPA" in normalized || "OTRO" in normalized -> BAZAR_ROPA_OTROS
                 else -> DESPENSA_PASTA

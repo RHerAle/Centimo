@@ -93,7 +93,7 @@ object SpanishDeterministicParser {
         val paymentMethod = extractPaymentMethod(rawOcrText)
         val total = extractTotal(lines)
         val taxTotal = extractTaxTotal(lines)
-        val items = extractItems(lines, storeInfo.merchantName, categoryRules)
+        val items = extractItems(lines, storeInfo.merchantName, storeInfo.receiptType, categoryRules)
 
         val discountTotal = items.filter { it.totalPrice < 0.0 }.sumOf { abs(it.totalPrice) }
         val itemsSum = items.sumOf { it.totalPrice }
@@ -215,13 +215,11 @@ object SpanishDeterministicParser {
     private fun extractItems(
         lines: List<String>,
         merchantName: String,
+        receiptType: ReceiptType,
         categoryRules: List<CategoryRule>
     ): List<ReceiptItem> {
         val items = mutableListOf<ReceiptItem>()
-        var inItemsZone = when (merchantName) {
-            "Consum", "Mercadona", "El Corte Inglés", "Carnes Varea" -> false
-            else -> false
-        }
+        var inItemsZone = false
         var pendingMultiLineName: String? = null
 
         for (rawLine in lines) {
@@ -231,8 +229,10 @@ object SpanishDeterministicParser {
             // Start markers
             if (!inItemsZone) {
                 if (
-                    ("CANT" in upper && ("ARTICULO" in upper || "DESCRIPCION" in upper)) ||
+                    ("CANT" in upper && ("ARTICULO" in upper || "DESCRIPCION" in upper || "CONCEPTO" in upper)) ||
                     ("DESCRIPCI" in upper && ("IMP" in upper || "IMPORTE" in upper)) ||
+                    ("CONCEPTO" in upper && "IMPORTE" in upper) ||
+                    ("UNID" in upper && "PRECIO" in upper) ||
                     (merchantName == "Lidl" && (upper == "EUR" || upper.endsWith(" EUR"))) ||
                     (merchantName == "Carrefour" || merchantName == "Carrefour Express") && ("*" in upper && "IVA" in upper || "ATENCION" in upper || "ATENCIÓN" in upper) ||
                     (merchantName == "Alcampo" && "FACTURA SIMPLIFICADA" in upper)
@@ -243,11 +243,9 @@ object SpanishDeterministicParser {
             }
 
             if (!inItemsZone) {
-                // For Carrefour/Lidl/Alcampo if header wasn't matched verbatim, allow direct item match once past phone/NIF
-                if (merchantName in listOf("Carrefour", "Carrefour Express", "Lidl", "Alcampo") &&
-                    looksLikeDirectItemLine(line) &&
-                    !isNonItemLine(upper)
-                ) {
+                val canAutoStart = merchantName in listOf("Carrefour", "Carrefour Express", "Lidl", "Alcampo") ||
+                    receiptType != ReceiptType.SUPERMERCADO
+                if (canAutoStart && looksLikeDirectItemLine(line) && !isNonItemLine(upper)) {
                     inItemsZone = true
                 } else {
                     continue
@@ -302,10 +300,22 @@ object SpanishDeterministicParser {
                     val qty = parseSpanishDecimal(m.groupValues[1]) ?: 1.0
                     val uPrice = parseSpanishDecimal(m.groupValues[2])
                     val tot = parseSpanishDecimal(m.groupValues[3]) ?: 0.0
-                    items.add(buildItem(name, qty, "ud", uPrice, 0.0, tot, categoryRules))
+                    items.add(buildItem(name, qty, "ud", uPrice, 0.0, tot, categoryRules, receiptType))
                     continue
                 }
             }
+
+            // Fuel two-line detail: "38,45 L x 1,549 EUR/L 59,56"
+            Regex("""^(\d+[.,]\d{1,3})\s*(?:L|LTS|LITROS?)\s*[xX×]\s*(\d+[.,]\d{2,3})\s*(?:€|EUR)?(?:/L)?\s+(\d+[.,]\d{2})$""", RegexOption.IGNORE_CASE)
+                .find(line)?.let { m ->
+                    val name = pendingMultiLineName ?: "Combustible"
+                    pendingMultiLineName = null
+                    val qty = parseSpanishDecimal(m.groupValues[1]) ?: 1.0
+                    val uPrice = parseSpanishDecimal(m.groupValues[2])
+                    val tot = parseSpanishDecimal(m.groupValues[3]) ?: 0.0
+                    items.add(buildItem(name, qty, "L", uPrice, 0.0, tot, categoryRules, receiptType))
+                    continue
+                }
 
             // Lidl promo line: "PROMO LIDL PLUS -0,40"
             Regex("""^(PROMO[^\d-]*)\s+(-?\d+[.,]\d{2})\s*[A-C]?$""", RegexOption.IGNORE_CASE).find(line)?.let { m ->
@@ -329,7 +339,7 @@ object SpanishDeterministicParser {
                 continue
             }
 
-            val parsed = parseItemLine(line, merchantName, categoryRules)
+            val parsed = parseItemLine(line, merchantName, receiptType, categoryRules)
             if (parsed != null) {
                 items.add(parsed)
                 pendingMultiLineName = null
@@ -351,8 +361,23 @@ object SpanishDeterministicParser {
     private fun parseItemLine(
         line: String,
         merchantName: String,
+        receiptType: ReceiptType,
         categoryRules: List<CategoryRule>
     ): ReceiptItem? {
+        // 0) Fuel single-line (solo en gasolineras o con indicador explícito €/L para no confundir botellas "1,5L"):
+        if (receiptType == ReceiptType.GASOLINERA || "/L" in line.uppercase()) {
+            Regex("""^(.+?)\s+(\d+[.,]\d{1,3})\s*(?:L|LTS)\s*(?:[xX×]\s*)?(?:(\d+[.,]\d{2,3})\s*(?:€/L|EUR/L)?\s+)?(\d+[.,]\d{2})\s*€?$""", RegexOption.IGNORE_CASE)
+                .find(line)?.let { m ->
+                    val name = m.groupValues[1].trim()
+                    val liters = parseSpanishDecimal(m.groupValues[2]) ?: 1.0
+                    val ppl = parseSpanishDecimal(m.groupValues[3])
+                    val total = parseSpanishDecimal(m.groupValues[4]) ?: return null
+                    if (name.length >= 2 && name.any { it.isLetter() }) {
+                        return buildItem(name, liters, "L", ppl, 0.0, total, categoryRules, receiptType)
+                    }
+                }
+        }
+
         // 1) Consum / Mercadona / Carnes Varea: "<qty> <name> [<unitPrice>] <total>"
         Regex("""^(\d+(?:[.,]\d+)?)\s+(.+?)\s+(?:(\d+[.,]\d{2})\s+)?(-?(?:\d+[.,]\d{2}|,\d{2}))\s*€?$""").find(line)?.let { m ->
             val qtyStr = m.groupValues[1]
@@ -379,7 +404,7 @@ object SpanishDeterministicParser {
             }
 
             if (finalName.length < 2 || finalName.all { !it.isLetter() }) return null
-            return buildItem(finalName, finalQty, unit, uPrice, 0.0, total, categoryRules)
+            return buildItem(finalName, finalQty, unit, uPrice, 0.0, total, categoryRules, receiptType)
         }
 
         // 2) Lidl inline multiplier: "SARTÉN ACERO-0525619 14,99x 2 29,98 C"
@@ -388,7 +413,7 @@ object SpanishDeterministicParser {
             val uPrice = parseSpanishDecimal(m.groupValues[2])
             val qty = parseSpanishDecimal(m.groupValues[3]) ?: 1.0
             val total = parseSpanishDecimal(m.groupValues[4]) ?: return null
-            return buildItem(name, qty, "ud", uPrice, 0.0, total, categoryRules)
+            return buildItem(name, qty, "ud", uPrice, 0.0, total, categoryRules, receiptType)
         }
 
         // 3) El Corte Inglés: "SOUQUETS HILO ESCOCI 1 C 14,95"
@@ -396,7 +421,7 @@ object SpanishDeterministicParser {
             val name = m.groupValues[1].trim()
             val qty = m.groupValues[2].toDoubleOrNull() ?: 1.0
             val total = parseSpanishDecimal(m.groupValues[3]) ?: return null
-            return buildItem(name, qty, "ud", if (qty == 1.0) total else null, 0.0, total, categoryRules)
+            return buildItem(name, qty, "ud", if (qty == 1.0) total else null, 0.0, total, categoryRules, receiptType)
         }
 
         // 4) Generic / Lidl / Carrefour / Alcampo: "<name> [40%] <price> [A|B|C]"
@@ -407,7 +432,7 @@ object SpanishDeterministicParser {
             name = name.replace(Regex("""\s+\d{1,2}%$"""), "").trim()
             if (name.length < 2 || name.all { !it.isLetter() }) return null
             if (isNonItemLine(name.uppercase())) return null
-            return buildItem(name, 1.0, "ud", total, 0.0, total, categoryRules)
+            return buildItem(name, 1.0, "ud", total, 0.0, total, categoryRules, receiptType)
         }
 
         return null
@@ -423,10 +448,11 @@ object SpanishDeterministicParser {
         unitPrice: Double?,
         discount: Double,
         totalPrice: Double,
-        categoryRules: List<CategoryRule>
+        categoryRules: List<CategoryRule>,
+        receiptType: ReceiptType = ReceiptType.SUPERMERCADO
     ): ReceiptItem {
         val normalized = normalizeProductName(rawName)
-        val (category, subcategory) = categorizeProduct(rawName, normalized, totalPrice, categoryRules)
+        val (category, subcategory) = categorizeProduct(rawName, normalized, totalPrice, categoryRules, receiptType)
         return ReceiptItem(
             rawName = rawName.trim(),
             normalizedName = normalized,
@@ -460,7 +486,8 @@ object SpanishDeterministicParser {
         rawName: String,
         normalizedName: String,
         totalPrice: Double,
-        categoryRules: List<CategoryRule> = emptyList()
+        categoryRules: List<CategoryRule> = emptyList(),
+        receiptType: ReceiptType = ReceiptType.SUPERMERCADO
     ): Pair<ExpenseCategory, String> {
         val normUpper = normalizedName.uppercase()
         val rawUpper = rawName.uppercase()
@@ -478,6 +505,20 @@ object SpanishDeterministicParser {
         val haystack = "$rawUpper $normUpper"
 
         return when {
+            // Gasolina y Transporte
+            receiptType == ReceiptType.GASOLINERA && anyIn(haystack, "GASOLINA", "GASOLEO", "GASÓLEO", "DIESEL", "DIÉSEL", "SP95", "SP98", "EFITEC", "OPTIMA", "ADBLUE", "LAVADO") ->
+                ExpenseCategory.COMBUSTIBLE_TRANSPORTE to "Carburante"
+            anyIn(haystack, "GASOLINA", "GASOLEO", "GASÓLEO", "DIESEL E", "SP95", "SP98", "EFITEC", "COMBUSTIBLE", "PEAJE") ->
+                ExpenseCategory.COMBUSTIBLE_TRANSPORTE to "Movilidad"
+
+            // Farmacia y Parafarmacia
+            receiptType == ReceiptType.FARMACIA || anyIn(haystack, "PARACETAMOL", "IBUPROFENO", "OMEPRAZOL", "JARABE", "ANTIBIOT", "MASCARILLA", "TIRITAS", "TERMOMETR", "CREMA SOLAR") ->
+                ExpenseCategory.FARMACIA_SALUD to "Farmacia"
+
+            // Restauración / Bares (cuando el comercio es bar/restaurante o son conceptos hosteleros claros)
+            receiptType == ReceiptType.RESTAURANTE_BAR || anyIn(haystack, "MENU DEL DIA", "MENÚ DEL DÍA", "CAÑA", "TERCIO", "DOBLE", "CORTADO", "CARAJILLO", "BOCATA", "TAPA ", "TAPAS", "RACION", "RACIÓN", "BRASA", "PAELLA", "PROPINA", "CUBIERTO") ->
+                ExpenseCategory.RESTAURACION_BARES to "Restauración"
+
             // Higiene Personal
             anyIn(haystack, "DENT.", "DENTIFRICO", "DENTÍFRICO", "COLGATE", "GEL ", "GEL BANO", "GEL BAÑO",
                 "CHAMPU", "CHAMPÚ", "DESODORANTE", "DEO ", "PAPEL HIGIEN", "PAPEL HIGIÉN", "CEPILLO", "CREMA FACIAL", "DERMO") ->

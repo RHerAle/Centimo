@@ -11,6 +11,7 @@ mlkitText = "16.0.1"
 mlkitDocScanner = "16.0.0"
 playServicesAuth = "21.6.0"
 playServicesCodeScanner = "16.1.0"
+osmdroid = "6.1.20"
 coil = "3.4.0"
 okhttp = "5.3.2"
 kotlinxSerialization = "1.10.0"
@@ -45,6 +46,7 @@ mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition"
 mlkit-document-scanner = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version.ref = "mlkitDocScanner" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }
+osmdroid-android = { group = "org.osmdroid", name = "osmdroid-android", version.ref = "osmdroid" }
 
 coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }

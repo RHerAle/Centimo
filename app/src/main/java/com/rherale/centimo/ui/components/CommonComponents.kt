@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -155,6 +156,7 @@ fun ScanSourceBottomSheet(
     onDismiss: () -> Unit,
     onScanCamera: () -> Unit,
     onPickGallery: () -> Unit,
+    onImportPdf: () -> Unit = {},
     onImportZip: () -> Unit,
     onCreateManual: () -> Unit
 ) {
@@ -171,7 +173,7 @@ fun ScanSourceBottomSheet(
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Escanea con la cámara, selecciona fotos o importa un .zip completo.",
+                text = "Escanea con la cámara, selecciona fotos, un PDF digital o un .zip completo.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -191,9 +193,15 @@ fun ScanSourceBottomSheet(
                 onClick = { onDismiss(); onPickGallery() }
             )
             ScanOptionRow(
+                icon = Icons.Outlined.PictureAsPdf,
+                title = "Importar ticket PDF digital",
+                subtitle = "Compatible con Mercadona, Lidl Plus, Consum, ECI o correo",
+                onClick = { onDismiss(); onImportPdf() }
+            )
+            ScanOptionRow(
                 icon = Icons.Outlined.FolderZip,
                 title = "Importar lote desde .zip",
-                subtitle = "Ideal para ParaApp-Facturas.zip (salta duplicados)",
+                subtitle = "Importa lotes completos saltando duplicados",
                 onClick = { onDismiss(); onImportZip() }
             )
             ScanOptionRow(

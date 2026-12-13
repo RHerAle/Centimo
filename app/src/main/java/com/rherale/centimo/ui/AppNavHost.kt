@@ -59,6 +59,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.rherale.centimo.BuildConfig
+import com.rherale.centimo.analytics.BudgetAndHabitAnalyzer
 import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.nutrition.DietAnalyzer
@@ -74,6 +75,7 @@ import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
+import com.rherale.centimo.ui.screens.ShoppingListScreen
 import java.io.File
 
 private object Routes {
@@ -83,6 +85,7 @@ private object Routes {
     const val NUTRITION = "nutrition"
     const val SETTINGS = "settings"
     const val DETAIL = "receipt/{id}"
+    const val SHOPPING_LIST = "shopping_list"
 }
 
 @Composable
@@ -94,6 +97,10 @@ fun AppNavHost(viewModel: AppViewModel) {
     val receipts by viewModel.receipts.collectAsState()
     val categoryRules by viewModel.categoryRules.collectAsState()
     val nutritionByKey by viewModel.nutritionByKey.collectAsState()
+    val budgets by viewModel.budgets.collectAsState()
+    val shoppingList by viewModel.shoppingList.collectAsState()
+    val storeLocations by viewModel.storeLocations.collectAsState()
+    val isGeocodingStores by viewModel.isGeocodingStores.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val downloadedModelIds by viewModel.downloadedModelIds.collectAsState()
     val downloadState by viewModel.downloadState.collectAsState()
@@ -107,6 +114,12 @@ fun AppNavHost(viewModel: AppViewModel) {
     val updateUiState by viewModel.updateUiState.collectAsState()
     val isAnalyzingSingle by viewModel.isAnalyzingSingle.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+
+    val shoppingPendingCount = remember(shoppingList) { shoppingList.count { !it.isChecked } }
+
+    val monthlyBudgetSummary = remember(receipts, budgets) {
+        BudgetAndHabitAnalyzer.analyzeMonth(receipts, budgets)
+    }
 
     val dashboardNutritionReport = remember(receipts, nutritionByKey, settings.excludeSharedReceiptsInDiet) {
         DietAnalyzer.analyze(
@@ -168,6 +181,12 @@ fun AppNavHost(viewModel: AppViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importZipUri(uri)
+    }
+
+    val pdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importPdfUri(uri)
     }
 
     val localModelLauncher = rememberLauncherForActivityResult(
@@ -296,6 +315,12 @@ fun AppNavHost(viewModel: AppViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.pendingQuickScanEvents.collect {
+            launchCameraScan()
+        }
+    }
+
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val showBottomChrome = currentRoute in setOf(
@@ -403,6 +428,8 @@ fun AppNavHost(viewModel: AppViewModel) {
                     settings = settings,
                     downloadedModelIds = downloadedModelIds,
                     nutritionSummary = dashboardNutritionReport,
+                    budgetSummary = monthlyBudgetSummary,
+                    shoppingPendingCount = shoppingPendingCount,
                     onOpenScanSheet = { showScanSheet = true },
                     onImportZip = { zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                     onExportExcel = { viewModel.exportAndShareExcel() },
@@ -414,6 +441,9 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onOpenAiSettings = { navController.navigate(Routes.SETTINGS) },
                     onOpenCategoryAnalytics = { navController.navigate(Routes.ANALYTICS) },
                     onOpenNutrition = { navController.navigate(Routes.NUTRITION) },
+                    onOpenShoppingList = { navController.navigate(Routes.SHOPPING_LIST) },
+                    onSaveBudget = { k, limit -> viewModel.saveBudget(k, limit) },
+                    onDeleteBudget = { k -> viewModel.deleteBudget(k) },
                     onOpenReceipt = { id -> navController.navigate("receipt/$id") }
                 )
             }
@@ -426,7 +456,13 @@ fun AppNavHost(viewModel: AppViewModel) {
             }
 
             composable(Routes.ANALYTICS) {
-                AnalyticsScreen(receipts = receipts)
+                AnalyticsScreen(
+                    receipts = receipts,
+                    storeLocations = storeLocations,
+                    isGeocodingStores = isGeocodingStores,
+                    onGeocodeStores = { viewModel.geocodeAllStores() },
+                    onOpenReceipt = { id -> navController.navigate("receipt/$id") }
+                )
             }
 
             composable(Routes.NUTRITION) {
@@ -438,12 +474,27 @@ fun AppNavHost(viewModel: AppViewModel) {
                     syncProgress = nutritionSyncProgress,
                     aiCoachingReport = aiCoachingReport,
                     isGeneratingAiCoach = isGeneratingDietCoach,
+                    shoppingPendingCount = shoppingPendingCount,
                     onSelectWindow = { viewModel.setDietWindow(it) },
                     onToggleExcludeShared = { viewModel.setExcludeSharedReceiptsInDiet(it) },
                     onEnrichAllPending = { viewModel.enrichAllPendingNutrition() },
                     onScanStandaloneBarcode = { launchBarcodeScanner(null) },
                     onGenerateAiCoaching = { viewModel.generateAiDietCoaching(activeDietReport) },
+                    onOpenShoppingList = { navController.navigate(Routes.SHOPPING_LIST) },
                     onOpenStapleNutrition = { viewModel.openStapleNutrition(it) }
+                )
+            }
+
+            composable(Routes.SHOPPING_LIST) {
+                ShoppingListScreen(
+                    items = shoppingList,
+                    onBack = { navController.popBackStack() },
+                    onGenerateSuggestions = { viewModel.generateSmartShoppingSuggestions() },
+                    onAddManualItem = { name, cat -> viewModel.addManualShoppingItem(name, cat) },
+                    onToggleItem = { id, checked -> viewModel.toggleShoppingItem(id, checked) },
+                    onDeleteItem = { id -> viewModel.deleteShoppingItem(id) },
+                    onClearChecked = { viewModel.clearCheckedShoppingItems() },
+                    onShareList = { viewModel.shareShoppingList() }
                 )
             }
 
@@ -505,6 +556,8 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onOpenItemNutrition = { merchant, item ->
                         viewModel.openItemNutrition(merchant, item)
                     },
+                    onShareText = { txt -> viewModel.shareText(txt, "Dividir cuenta Céntimo") },
+                    onShowMessage = { msg -> viewModel.showToastMessage(msg) },
                     onBack = { navController.popBackStack() },
                     onUpdateReceipt = { viewModel.updateReceipt(it) },
                     onUpdateItemCategory = { r, idx, cat, rememberRule ->
@@ -533,6 +586,9 @@ fun AppNavHost(viewModel: AppViewModel) {
             onScanCamera = { launchCameraScan() },
             onPickGallery = {
                 galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onImportPdf = {
+                pdfLauncher.launch(arrayOf("application/pdf"))
             },
             onImportZip = {
                 zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))

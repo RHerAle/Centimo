@@ -22,23 +22,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.TableView
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,12 +63,17 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rherale.centimo.ai.SpanishDeterministicParser
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.domain.AiModelCatalog
+import com.rherale.centimo.domain.BudgetKeys
+import com.rherale.centimo.domain.BudgetPace
 import com.rherale.centimo.domain.DietWindowReport
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.HealthScoreTier
+import com.rherale.centimo.domain.MonthlyBudgetSummary
 import com.rherale.centimo.domain.Receipt
+import com.rherale.centimo.domain.ReceiptType
 import com.rherale.centimo.ui.Formatters
 import com.rherale.centimo.ui.components.MerchantAvatar
 
@@ -70,6 +83,8 @@ fun DashboardScreen(
     settings: AppSettings,
     downloadedModelIds: Set<String>,
     nutritionSummary: DietWindowReport? = null,
+    budgetSummary: MonthlyBudgetSummary? = null,
+    shoppingPendingCount: Int = 0,
     onOpenScanSheet: () -> Unit,
     onImportZip: () -> Unit,
     onExportExcel: () -> Unit,
@@ -77,10 +92,14 @@ fun DashboardScreen(
     onOpenAiSettings: () -> Unit,
     onOpenCategoryAnalytics: () -> Unit,
     onOpenNutrition: () -> Unit = {},
+    onOpenShoppingList: () -> Unit = {},
+    onSaveBudget: (String, Double) -> Unit = { _, _ -> },
+    onDeleteBudget: (String) -> Unit = {},
     onOpenReceipt: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedMonth by remember { mutableStateOf("ALL") }
+    var showBudgetDialog by remember { mutableStateOf(false) }
 
     val availableMonths = remember(receipts) {
         receipts.map { it.monthKey }
@@ -243,21 +262,37 @@ fun DashboardScreen(
             ) {
                 QuickActionPill(
                     icon = Icons.Outlined.FolderZip,
-                    label = "Importar .zip",
+                    label = "ZIP",
                     onClick = onImportZip,
                     modifier = Modifier.weight(1f)
                 )
                 QuickActionPill(
                     icon = Icons.Outlined.TableView,
-                    label = "Excel (.xlsx)",
+                    label = "Excel",
                     onClick = onExportExcel,
                     modifier = Modifier.weight(1f)
                 )
                 QuickActionPill(
                     icon = Icons.Outlined.CloudSync,
-                    label = "Subir Drive",
+                    label = "Drive",
                     onClick = onSyncDrive,
                     modifier = Modifier.weight(1f)
+                )
+                QuickActionPill(
+                    icon = Icons.Outlined.ShoppingCart,
+                    label = if (shoppingPendingCount > 0) "Lista ($shoppingPendingCount)" else "Lista",
+                    onClick = onOpenShoppingList,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Monthly Budget & Projection Card
+        if (budgetSummary != null) {
+            item {
+                MonthlyBudgetCard(
+                    summary = budgetSummary,
+                    onClick = { showBudgetDialog = true }
                 )
             }
         }
@@ -330,6 +365,182 @@ fun DashboardScreen(
 
         item { Spacer(modifier = Modifier.height(72.dp)) }
     }
+
+    if (showBudgetDialog && budgetSummary != null) {
+        EditBudgetsDialog(
+            summary = budgetSummary,
+            onDismiss = { showBudgetDialog = false },
+            onSave = onSaveBudget,
+            onDelete = onDeleteBudget
+        )
+    }
+}
+
+@Composable
+private fun MonthlyBudgetCard(
+    summary: MonthlyBudgetSummary,
+    onClick: () -> Unit
+) {
+    val g = summary.globalBudget
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Presupuesto (${Formatters.monthLabel(summary.monthKey)})", style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    if (g == null) "Configurar →" else "Editar →",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            if (g == null) {
+                Text(
+                    "Gasto este mes: ${Formatters.euro(summary.totalSpentEur)} · Proyección fin de mes: ${Formatters.euro(summary.projectedMonthEndEur)} (día ${summary.dayOfMonth}/${summary.daysInMonth})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val pct = (g.spentEur / g.limitEur).toFloat().coerceIn(0f, 1f)
+                val barColor = when (g.pace) {
+                    BudgetPace.ON_TRACK -> Color(0xFF2D6A4F)
+                    BudgetPace.TIGHT -> Color(0xFFD97706)
+                    BudgetPace.OVER_BUDGET -> Color(0xFFC84B31)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${Formatters.euro(g.spentEur)} de ${Formatters.euro(g.limitEur)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = barColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            g.pace.labelEs,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = barColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { pct },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = barColor,
+                    trackColor = barColor.copy(alpha = 0.15f)
+                )
+                Text(
+                    "Proyección fin de mes: ${Formatters.euro(summary.projectedMonthEndEur)} (día ${summary.dayOfMonth}/${summary.daysInMonth})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (summary.breakdownBudgets.isNotEmpty()) {
+                    summary.breakdownBudgets.take(3).forEach { sub ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(sub.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "${Formatters.euro(sub.spentEur)} / ${Formatters.euro(sub.limitEur)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditBudgetsDialog(
+    summary: MonthlyBudgetSummary,
+    onDismiss: () -> Unit,
+    onSave: (String, Double) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var globalText by remember { mutableStateOf(summary.globalBudget?.limitEur?.toInt()?.toString() ?: "") }
+    val superKey = BudgetKeys.forType(ReceiptType.SUPERMERCADO)
+    val barsKey = BudgetKeys.forType(ReceiptType.RESTAURANTE_BAR)
+    val existingMap = summary.breakdownBudgets.associateBy { it.budgetKey }
+    var superText by remember { mutableStateOf(existingMap[superKey]?.limitEur?.toInt()?.toString() ?: "") }
+    var barsText by remember { mutableStateOf(existingMap[barsKey]?.limitEur?.toInt()?.toString() ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Presupuestos mensuales (€)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Deja un campo vacío para quitar ese límite.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = globalText,
+                    onValueChange = { globalText = it },
+                    label = { Text("Presupuesto global (€)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
+                    value = superText,
+                    onValueChange = { superText = it },
+                    label = { Text("Límite Supermercados (€)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                OutlinedTextField(
+                    value = barsText,
+                    onValueChange = { barsText = it },
+                    label = { Text("Límite Bares y Restaurantes (€)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                listOf(BudgetKeys.GLOBAL to globalText, superKey to superText, barsKey to barsText).forEach { (k, raw) ->
+                    val parsed = SpanishDeterministicParser.parseSpanishDecimal(raw)
+                    if (parsed != null && parsed > 0.0) onSave(k, parsed)
+                    else onDelete(k)
+                }
+                onDismiss()
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 @Composable

@@ -5,12 +5,16 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.rherale.centimo.domain.AiDietCoachingReport
+import com.rherale.centimo.domain.BudgetEntry
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.ExpenseCategory
+import com.rherale.centimo.domain.GeocodedStoreLocation
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
+import com.rherale.centimo.domain.ShoppingItemSource
+import com.rherale.centimo.domain.ShoppingListItem
 import kotlinx.serialization.json.Json
 
 class ReceiptDatabase(context: Context) :
@@ -84,6 +88,7 @@ class ReceiptDatabase(context: Context) :
         db.execSQL("CREATE INDEX idx_receipts_date ON receipts(date_iso DESC, time_str DESC)")
         db.execSQL("CREATE INDEX idx_items_receipt_id ON receipt_items(receipt_id)")
         createNutritionTables(db)
+        createInsightsTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -93,6 +98,46 @@ class ReceiptDatabase(context: Context) :
             }
             createNutritionTables(db)
         }
+        if (oldVersion < 3) {
+            createInsightsTables(db)
+        }
+    }
+
+    private fun createInsightsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS budgets (
+                budget_key TEXT PRIMARY KEY,
+                monthly_limit_eur REAL NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS shopping_list_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                source TEXT NOT NULL,
+                is_checked INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS store_locations_cache (
+                location_key TEXT PRIMARY KEY,
+                merchant_name TEXT NOT NULL,
+                address_label TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createNutritionTables(db: SQLiteDatabase) {
@@ -362,6 +407,119 @@ class ReceiptDatabase(context: Context) :
         )
     }
 
+    // --- Budgets ---
+
+    fun getAllBudgets(): List<BudgetEntry> {
+        val list = mutableListOf<BudgetEntry>()
+        readableDatabase.rawQuery("SELECT budget_key, monthly_limit_eur, updated_at FROM budgets", null).use { c ->
+            while (c.moveToNext()) {
+                list += BudgetEntry(
+                    budgetKey = c.getString(0),
+                    monthlyLimitEur = c.getDouble(1),
+                    updatedAt = c.getLong(2)
+                )
+            }
+        }
+        return list
+    }
+
+    fun upsertBudget(key: String, monthlyLimitEur: Double) {
+        val values = ContentValues().apply {
+            put("budget_key", key)
+            put("monthly_limit_eur", monthlyLimitEur)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("budgets", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteBudget(key: String) {
+        writableDatabase.delete("budgets", "budget_key = ?", arrayOf(key))
+    }
+
+    // --- Shopping List ---
+
+    fun getAllShoppingListItems(): List<ShoppingListItem> {
+        val list = mutableListOf<ShoppingListItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, category, reason, source, is_checked, created_at FROM shopping_list_items ORDER BY is_checked ASC, created_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val src = runCatching { ShoppingItemSource.valueOf(c.getString(4)) }.getOrDefault(ShoppingItemSource.MANUAL)
+                list += ShoppingListItem(
+                    id = c.getLong(0),
+                    name = c.getString(1),
+                    category = ExpenseCategory.fromKeyOrName(c.getString(2)),
+                    reason = c.getString(3),
+                    source = src,
+                    isChecked = c.getInt(5) == 1,
+                    createdAt = c.getLong(6)
+                )
+            }
+        }
+        return list
+    }
+
+    fun insertShoppingItem(item: ShoppingListItem): Long {
+        val values = ContentValues().apply {
+            put("name", item.name.trim())
+            put("category", item.category.name)
+            put("reason", item.reason)
+            put("source", item.source.name)
+            put("is_checked", if (item.isChecked) 1 else 0)
+            put("created_at", item.createdAt)
+        }
+        return writableDatabase.insertOrThrow("shopping_list_items", null, values)
+    }
+
+    fun toggleShoppingItem(id: Long, checked: Boolean) {
+        val values = ContentValues().apply { put("is_checked", if (checked) 1 else 0) }
+        writableDatabase.update("shopping_list_items", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteShoppingItem(id: Long) {
+        writableDatabase.delete("shopping_list_items", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun clearCheckedShoppingItems() {
+        writableDatabase.delete("shopping_list_items", "is_checked = 1", null)
+    }
+
+    // --- Store Geocoding Cache ---
+
+    fun getAllStoreLocations(): Map<String, GeocodedStoreLocation> {
+        val map = linkedMapOf<String, GeocodedStoreLocation>()
+        readableDatabase.rawQuery(
+            "SELECT location_key, merchant_name, address_label, latitude, longitude, updated_at FROM store_locations_cache",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val key = c.getString(0)
+                map[key] = GeocodedStoreLocation(
+                    locationKey = key,
+                    merchantName = c.getString(1),
+                    addressLabel = c.getString(2),
+                    latitude = c.getDouble(3),
+                    longitude = c.getDouble(4),
+                    updatedAt = c.getLong(5)
+                )
+            }
+        }
+        return map
+    }
+
+    fun upsertStoreLocation(loc: GeocodedStoreLocation) {
+        val values = ContentValues().apply {
+            put("location_key", loc.locationKey)
+            put("merchant_name", loc.merchantName)
+            put("address_label", loc.addressLabel)
+            put("latitude", loc.latitude)
+            put("longitude", loc.longitude)
+            put("updated_at", loc.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict("store_locations_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     private fun Receipt.toContentValues(): ContentValues = ContentValues().apply {
         put("image_path", imagePath)
         put("image_sha256", imageSha256)
@@ -414,7 +572,7 @@ class ReceiptDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "centimo.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         private val json = Json {
             ignoreUnknownKeys = true

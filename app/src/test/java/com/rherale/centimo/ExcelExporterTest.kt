@@ -102,6 +102,16 @@ class ExcelExporterTest {
                         ivaPercent = 10.0
                     ),
                     ReceiptItem(
+                        rawName = "AGUA MINERAL 1,5L",
+                        normalizedName = "Agua mineral 1,5L",
+                        category = ExpenseCategory.BEBIDAS,
+                        quantity = 6.0,
+                        unit = "ud",
+                        unitPrice = 0.22,
+                        totalPrice = 1.32,
+                        ivaPercent = 10.0
+                    ),
+                    ReceiptItem(
                         rawName = "PROMO LIDL PLUS",
                         normalizedName = "Descuento Lidl Plus",
                         category = ExpenseCategory.DESCUENTOS_PROMOS,
@@ -133,6 +143,7 @@ class ExcelExporterTest {
             assertTrue("xl/worksheets/sheet3.xml" in names)
             assertTrue("xl/worksheets/sheet4.xml" in names)
             assertTrue("xl/worksheets/sheet5.xml" in names)
+            assertTrue("xl/worksheets/sheet6.xml" in names)
 
             val workbookXml = zip.getInputStream(zip.getEntry("xl/workbook.xml")).bufferedReader().readText()
             assertTrue("Resumen" in workbookXml)
@@ -140,10 +151,30 @@ class ExcelExporterTest {
             assertTrue("Detalle_Productos" in workbookXml)
             assertTrue("Ubicaciones" in workbookXml)
             assertTrue("Nutricion_Cesta" in workbookXml)
+            assertTrue("Comparador_Precios" in workbookXml)
+
+            val sheet1 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet1.xml")).bufferedReader().readText()
+            assertTrue("SUMIF(Facturas!\$C\$2:\$C\$" in sheet1)
+            assertTrue("SUMIF(Facturas!\$E\$2:\$E\$" in sheet1)
+            assertTrue("COUNTIF(Facturas!\$C\$2:\$C\$" in sheet1)
+            assertTrue("Nota Media (0-100)" in sheet1)
+
+            val sheet2 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet2.xml")).bufferedReader().readText()
+            assertTrue("Mes (YYYY-MM)" in sheet2)
+            assertTrue("""t="str"""" in sheet2)
+            assertTrue("""HYPERLINK(&quot;https://drive.google.com/file/d/example1/view&quot;,&quot;Ver foto&quot;)""" in sheet2)
 
             val sheet3 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet3.xml")).bufferedReader().readText()
             assertTrue("&amp;" in sheet3)
             assertTrue("&lt;test&gt;" in sheet3)
+
+            val sheet5 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet5.xml")).bufferedReader().readText()
+            assertTrue("AVERAGE(E2:E" in sheet5)
+
+            val sheet6 = zip.getInputStream(zip.getEntry("xl/worksheets/sheet6.xml")).bufferedReader().readText()
+            assertTrue("Súper Más Barato" in sheet6)
+            assertTrue("Lidl" in sheet6)
+            assertTrue("SUM(J2:J" in sheet6)
         }
     }
 }

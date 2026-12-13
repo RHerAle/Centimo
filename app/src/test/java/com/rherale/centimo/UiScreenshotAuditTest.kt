@@ -42,12 +42,14 @@ import com.rherale.centimo.ui.SamplePreviewData
 import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.ui.components.OtaUpdateDialog
 import com.rherale.centimo.ui.components.ProductNutritionSheetContent
+import com.rherale.centimo.ui.components.SplitBillSheetContent
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
 import com.rherale.centimo.ui.screens.NutritionScreen
 import com.rherale.centimo.ui.screens.ReceiptDetailScreen
 import com.rherale.centimo.ui.screens.ReceiptsScreen
 import com.rherale.centimo.ui.screens.SettingsAiDriveScreen
+import com.rherale.centimo.ui.screens.ShoppingListScreen
 import com.rherale.centimo.ui.theme.CentimoTheme
 import com.rherale.centimo.update.ReleaseInfo
 import com.rherale.centimo.update.UpdateUiState
@@ -187,6 +189,8 @@ class UiScreenshotAuditTest {
                         SamplePreviewData.sampleNutritionByKey,
                         DietWindow.ALL
                     ),
+                    budgetSummary = SamplePreviewData.sampleBudgetSummary,
+                    shoppingPendingCount = 2,
                     onOpenScanSheet = {},
                     onImportZip = {},
                     onExportExcel = {},
@@ -298,7 +302,7 @@ class UiScreenshotAuditTest {
         composeRule.onNodeWithText("Entrecot de vaca madurada").assertIsDisplayed()
         captureScreen("06_analytics_categories.png")
 
-        composeRule.onNodeWithText("Por ubicación").performClick()
+        composeRule.onNodeWithText("Tiendas").performClick()
         composeRule.onNodeWithText("447 - V.Serpis · C/ Serpis (Tienda 447) · Valencia").assertIsDisplayed()
         captureScreen("07_analytics_locations.png")
     }
@@ -467,5 +471,55 @@ class UiScreenshotAuditTest {
         composeRule.onNodeWithText("Pizza barbacoa Consum").assertIsDisplayed()
         composeRule.onNodeWithText("Alternativas más saludables en España").assertIsDisplayed()
         captureScreen("12_nutrition_bottom_sheet.png")
+    }
+
+    @Test
+    fun capturePricesAnalytics() {
+        composeRule.setContent {
+            ChromeScaffold(selectedTab = 2, darkTheme = false) { mod ->
+                AnalyticsScreen(
+                    receipts = SamplePreviewData.sampleReceipts,
+                    initialTab = 1,
+                    modifier = mod
+                )
+            }
+        }
+        composeRule.onNodeWithText("Inflación personal y Comparador").assertIsDisplayed()
+        captureScreen("13_prices_analytics.png")
+    }
+
+    @Test
+    fun captureSplitBillSheet() {
+        composeRule.setContent {
+            CentimoTheme(darkTheme = false) {
+                SplitBillSheetContent(
+                    receipt = SamplePreviewData.sampleReceipts.first(),
+                    onShareText = {},
+                    onCopiedMessage = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("Dividir cuenta (Bizum)").assertIsDisplayed()
+        captureScreen("14_split_bill_sheet.png")
+    }
+
+    @Test
+    fun captureShoppingList() {
+        composeRule.setContent {
+            CentimoTheme(darkTheme = false) {
+                ShoppingListScreen(
+                    items = SamplePreviewData.sampleShoppingList,
+                    onBack = {},
+                    onGenerateSuggestions = {},
+                    onAddManualItem = { _, _ -> },
+                    onToggleItem = { _, _ -> },
+                    onDeleteItem = {},
+                    onClearChecked = {},
+                    onShareList = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("Lista de la compra").assertIsDisplayed()
+        captureScreen("15_shopping_list.png")
     }
 }

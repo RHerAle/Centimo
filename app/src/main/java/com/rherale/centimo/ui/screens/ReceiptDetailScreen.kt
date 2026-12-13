@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.ZoomIn
@@ -85,6 +86,7 @@ import com.rherale.centimo.ui.Formatters
 import com.rherale.centimo.ui.components.CategoryPickerDialog
 import com.rherale.centimo.ui.components.CategoryPill
 import com.rherale.centimo.ui.components.NutritionScoreBadge
+import com.rherale.centimo.ui.components.SplitBillBottomSheet
 import com.rherale.centimo.ui.theme.OliveGreen
 import com.rherale.centimo.ui.theme.OliveGreenContainer
 import com.rherale.centimo.ui.theme.SaffronContainer
@@ -97,6 +99,8 @@ fun ReceiptDetailScreen(
     receipt: Receipt?,
     nutritionByKey: Map<String, ProductNutrition> = emptyMap(),
     onOpenItemNutrition: (String, ReceiptItem) -> Unit = { _, _ -> },
+    onShareText: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     onBack: () -> Unit,
     onUpdateReceipt: (Receipt) -> Unit,
     onUpdateItemCategory: (Receipt, Int, ExpenseCategory, Boolean) -> Unit,
@@ -126,6 +130,7 @@ fun ReceiptDetailScreen(
     var showZoomImage by remember { mutableStateOf(false) }
     var showEditHeader by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showSplitSheet by remember { mutableStateOf(false) }
     var showOcrRaw by remember { mutableStateOf(false) }
     var categoryPickerIdx by remember { mutableIntStateOf(-1) }
     var editingItemIdx by remember { mutableIntStateOf(-2) } // -1 = new item, >=0 = edit index
@@ -153,6 +158,9 @@ fun ReceiptDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showSplitSheet = true }) {
+                        Icon(Icons.Outlined.Group, contentDescription = "Dividir cuenta")
+                    }
                     IconButton(onClick = { showEditHeader = true }) {
                         Icon(Icons.Outlined.Edit, contentDescription = "Editar datos")
                     }
@@ -541,6 +549,18 @@ fun ReceiptDetailScreen(
         ZoomableReceiptImageDialog(
             imagePath = receipt.imagePath,
             onDismiss = { showZoomImage = false }
+        )
+    }
+
+    if (showSplitSheet) {
+        SplitBillBottomSheet(
+            receipt = receipt,
+            onDismiss = { showSplitSheet = false },
+            onShareText = { txt ->
+                showSplitSheet = false
+                onShareText(txt)
+            },
+            onCopiedMessage = onShowMessage
         )
     }
 }

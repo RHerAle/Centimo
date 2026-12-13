@@ -1,5 +1,6 @@
 package com.rherale.centimo.drive
 
+import com.rherale.centimo.data.BackupMergeEngine
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
 import com.rherale.centimo.domain.Receipt
@@ -7,8 +8,10 @@ import com.rherale.centimo.domain.SyncProgress
 import com.rherale.centimo.export.LocalShareExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,7 +25,11 @@ data class BridgeResponse(
     val ok: Boolean,
     val fileId: String? = null,
     val webViewLink: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val found: Boolean = false,
+    val hasLegacyExcel: Boolean = false,
+    val backupJson: String? = null,
+    val base64: String? = null
 )
 
 class AppsScriptDriveSyncManager(
@@ -39,7 +46,7 @@ class AppsScriptDriveSyncManager(
         .followSslRedirects(true)
         .build()
 
-    fun syncAll(webAppUrl: String, secretToken: String): Flow<SyncProgress> = flow {
+    fun syncAll(webAppUrl: String, secretToken: String, syncPhotos: Boolean = true): Flow<SyncProgress> = flow {
         val cleanUrl = webAppUrl.trim()
         val cleanToken = secretToken.trim()
 
@@ -69,11 +76,62 @@ class AppsScriptDriveSyncManager(
                 return@flow
             }
 
-            val allReceipts = repository.receipts.value
-            val pendingPhotos = allReceipts.filter {
-                it.drivePhotoFileId.isNullOrBlank() && it.imagePath.isNotBlank() && File(it.imagePath).exists()
+            val settings = settingsStore.settingsFlow.first()
+            var restoredCount = 0
+            var updatedCount = 0
+            var deletedCount = 0
+            var legacyBridgeOnly = false
+
+            emit(SyncProgress(isSyncing = true, stepLabel = "Comprobando respaldo en Drive..."))
+            val pullResp = postJson(
+                cleanUrl,
+                JSONObject().apply {
+                    put("token", cleanToken)
+                    put("action", "download_backup")
+                }
+            )
+            if (pullResp.ok) {
+                val rawJson = pullResp.backupJson
+                if (pullResp.found && !rawJson.isNullOrBlank()) {
+                    val remoteSnapshot = runCatching { BackupMergeEngine.decodeSnapshot(rawJson) }.getOrNull()
+                    if (remoteSnapshot != null) {
+                        val merged = BackupMergeEngine.merge(repository.buildLocalSnapshotForMerge(), remoteSnapshot)
+                        repository.applyMergedSnapshot(merged)
+                        restoredCount = merged.receiptsAdded
+                        updatedCount = merged.receiptsUpdated
+                        deletedCount = merged.receiptsDeleted
+                    }
+                } else if (!pullResp.found && pullResp.hasLegacyExcel && repository.receipts.value.isEmpty()) {
+                    emit(
+                        SyncProgress(
+                            isSyncing = false,
+                            error = "Existe un Centimo_Gastos.xlsx previo en Drive sin Centimo_Backup.json. Sincroniza primero desde el móvil anterior con la versión nueva del script."
+                        )
+                    )
+                    return@flow
+                }
+            } else if (pullResp.error?.contains("Accion no soportada", ignoreCase = true) == true) {
+                legacyBridgeOnly = true
+                if (repository.receipts.value.isEmpty()) {
+                    emit(
+                        SyncProgress(
+                            isSyncing = false,
+                            error = "Tu Puente Apps Script usa una versión antigua y este móvil está vacío. Actualiza el script desde «Copiar script» para restaurar datos sin sobrescribir Excel."
+                        )
+                    )
+                    return@flow
+                }
             }
-            val totalSteps = pendingPhotos.size + 1
+
+            val pendingPhotos = if (syncPhotos) {
+                repository.receipts.value.filter {
+                    it.drivePhotoFileId.isNullOrBlank() && it.imagePath.isNotBlank() && File(it.imagePath).exists()
+                }
+            } else {
+                emptyList()
+            }
+            val totalSteps = pendingPhotos.size + if (legacyBridgeOnly) 1 else 2
+            var uploadedCount = 0
 
             pendingPhotos.forEachIndexed { idx, r ->
                 emit(
@@ -86,7 +144,8 @@ class AppsScriptDriveSyncManager(
                 )
                 val photoFile = File(r.imagePath)
                 val safeMerchant = r.merchantName.replace(Regex("""[^A-Za-z0-9_-]"""), "_")
-                val driveName = "${r.dateIso.ifBlank { "ticket" }}_${safeMerchant}_${r.id}.jpg"
+                val uidSuffix = r.resolvedSyncUid.replace(Regex("""[^A-Za-z0-9_-]"""), "_").takeLast(12)
+                val driveName = "${r.dateIso.ifBlank { "ticket" }}_${safeMerchant}_$uidSuffix.jpg"
                 val base64 = Base64.getEncoder().encodeToString(photoFile.readBytes())
 
                 val payload = JSONObject().apply {
@@ -105,7 +164,37 @@ class AppsScriptDriveSyncManager(
                     )
                     return@flow
                 }
+                uploadedCount++
                 repository.updateDrivePhoto(r.id, res.fileId, res.webViewLink)
+                if (settings.autoFreeSyncedPhotos) {
+                    runCatching { photoFile.delete() }
+                    repository.updateReceiptImagePath(r.id, "")
+                }
+            }
+
+            if (!legacyBridgeOnly) {
+                emit(
+                    SyncProgress(
+                        isSyncing = true,
+                        stepLabel = "Subiendo Centimo_Backup.json a Drive...",
+                        current = pendingPhotos.size + 1,
+                        total = totalSteps
+                    )
+                )
+                val backupJson = BackupMergeEngine.encodeSnapshot(repository.exportSnapshot())
+                val backupRes = postJson(
+                    cleanUrl,
+                    JSONObject().apply {
+                        put("token", cleanToken)
+                        put("action", "upload_backup")
+                        put("fileName", GoogleDriveSyncManager.BACKUP_FILE_NAME)
+                        put("backupJson", backupJson)
+                    }
+                )
+                if (!backupRes.ok) {
+                    emit(SyncProgress(isSyncing = false, error = backupRes.error ?: "Error subiendo Centimo_Backup.json"))
+                    return@flow
+                }
             }
 
             emit(
@@ -123,7 +212,7 @@ class AppsScriptDriveSyncManager(
             val excelPayload = JSONObject().apply {
                 put("token", cleanToken)
                 put("action", "upload_excel")
-                put("fileName", "Centimo_Gastos.xlsx")
+                put("fileName", GoogleDriveSyncManager.EXCEL_FILE_NAME)
                 put("base64", excelBase64)
             }
             val excelRes = postJson(cleanUrl, excelPayload)
@@ -143,13 +232,22 @@ class AppsScriptDriveSyncManager(
                 syncedAt = System.currentTimeMillis()
             )
 
+            val parts = mutableListOf<String>()
+            if (restoredCount > 0) parts += "+$restoredCount restauradas"
+            if (updatedCount > 0) parts += "$updatedCount actualizadas"
+            if (deletedCount > 0) parts += "$deletedCount eliminadas"
+            if (uploadedCount > 0) parts += "$uploadedCount fotos subidas"
+            if (!syncPhotos) parts += "solo datos"
+            if (legacyBridgeOnly) parts += "actualiza el script para sincronización bidireccional"
+            val summary = if (parts.isEmpty()) "todo al día" else parts.joinToString(", ")
+
             emit(
                 SyncProgress(
                     isSyncing = false,
                     stepLabel = "Sincronización completada",
                     current = totalSteps,
                     total = totalSteps,
-                    completedMessage = "Drive actualizado (carpeta Centimo/): ${pendingPhotos.size} fotos nuevas + Centimo_Gastos.xlsx."
+                    completedMessage = "Drive actualizado ($summary)."
                 )
             )
         } catch (t: Throwable) {
@@ -161,6 +259,31 @@ class AppsScriptDriveSyncManager(
             )
         }
     }.flowOn(Dispatchers.IO)
+
+    suspend fun downloadPhotoToFile(
+        webAppUrl: String,
+        secretToken: String,
+        fileId: String,
+        destFile: File
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val res = postJson(
+                webAppUrl.trim(),
+                JSONObject().apply {
+                    put("token", secretToken.trim())
+                    put("action", "download_photo")
+                    put("fileId", fileId)
+                }
+            )
+            if (!res.ok || res.base64.isNullOrBlank()) {
+                throw IllegalStateException(res.error ?: "No se pudo descargar la foto desde el puente")
+            }
+            val bytes = Base64.getDecoder().decode(res.base64)
+            destFile.parentFile?.mkdirs()
+            destFile.writeBytes(bytes)
+            destFile
+        }
+    }
 
     private fun postJson(url: String, payload: JSONObject): BridgeResponse {
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -203,7 +326,11 @@ class AppsScriptDriveSyncManager(
                     ok = ok,
                     fileId = obj.optString("fileId", "").takeIf { it.isNotBlank() },
                     webViewLink = obj.optString("webViewLink", "").takeIf { it.isNotBlank() },
-                    error = obj.optString("error", "").takeIf { it.isNotBlank() }
+                    error = obj.optString("error", "").takeIf { it.isNotBlank() },
+                    found = obj.optBoolean("found", false),
+                    hasLegacyExcel = obj.optBoolean("hasLegacyExcel", false),
+                    backupJson = obj.optString("backupJson", "").takeIf { it.isNotBlank() },
+                    base64 = obj.optString("base64", "").takeIf { it.isNotBlank() }
                 )
             } catch (t: Throwable) {
                 BridgeResponse(ok = false, error = "Respuesta no válida del puente: ${t.message}")
@@ -229,6 +356,33 @@ function doPost(e) {
 
     if (payload.action === "ping") {
       return jsonOut({ ok: true, folderName: rootFolder.getName() });
+    }
+
+    if (payload.action === "download_backup") {
+      const backupIt = rootFolder.getFilesByName("Centimo_Backup.json");
+      const excelIt = rootFolder.getFilesByName("Centimo_Gastos.xlsx");
+      if (backupIt.hasNext()) {
+        const f = backupIt.next();
+        return jsonOut({ ok: true, found: true, hasLegacyExcel: excelIt.hasNext(), backupJson: f.getBlob().getDataAsString("UTF-8") });
+      }
+      return jsonOut({ ok: true, found: false, hasLegacyExcel: excelIt.hasNext() });
+    }
+
+    if (payload.action === "upload_backup") {
+      const name = payload.fileName || "Centimo_Backup.json";
+      const oldFiles = rootFolder.getFilesByName(name);
+      while (oldFiles.hasNext()) {
+        oldFiles.next().setTrashed(true);
+      }
+      const blob = Utilities.newBlob(payload.backupJson || "{}", "application/json", name);
+      const created = rootFolder.createFile(blob);
+      return jsonOut({ ok: true, fileId: created.getId() });
+    }
+
+    if (payload.action === "download_photo") {
+      const f = DriveApp.getFileById(payload.fileId);
+      const bytes = f.getBlob().getBytes();
+      return jsonOut({ ok: true, base64: Utilities.base64Encode(bytes) });
     }
 
     if (payload.action === "upload_photo") {

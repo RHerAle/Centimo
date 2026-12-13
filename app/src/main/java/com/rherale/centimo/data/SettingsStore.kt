@@ -28,13 +28,15 @@ data class AppSettings(
     val driveAppFolderId: String? = null,
     val drivePhotosFolderId: String? = null,
     val driveExcelFileId: String? = null,
+    val driveBackupFileId: String? = null,
     val lastDriveSyncAt: Long = 0L,
     val driveBridgeUrl: String = "",
     val driveBridgeToken: String = "",
     val driveSyncMode: DriveSyncMode = DriveSyncMode.OAUTH,
     val driveAccountEmail: String = "",
     val nutritionLookupEnabled: Boolean = true,
-    val excludeSharedReceiptsInDiet: Boolean = true
+    val excludeSharedReceiptsInDiet: Boolean = true,
+    val autoFreeSyncedPhotos: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -47,6 +49,7 @@ class SettingsStore(private val context: Context) {
         val DRIVE_APP_FOLDER_ID = stringPreferencesKey("drive_app_folder_id")
         val DRIVE_PHOTOS_FOLDER_ID = stringPreferencesKey("drive_photos_folder_id")
         val DRIVE_EXCEL_FILE_ID = stringPreferencesKey("drive_excel_file_id")
+        val DRIVE_BACKUP_FILE_ID = stringPreferencesKey("drive_backup_file_id")
         val LAST_DRIVE_SYNC_AT = longPreferencesKey("last_drive_sync_at")
         val DRIVE_BRIDGE_URL = stringPreferencesKey("drive_bridge_url")
         val DRIVE_BRIDGE_TOKEN = stringPreferencesKey("drive_bridge_token")
@@ -54,6 +57,7 @@ class SettingsStore(private val context: Context) {
         val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
         val NUTRITION_LOOKUP_ENABLED = booleanPreferencesKey("nutrition_lookup_enabled")
         val EXCLUDE_SHARED_DIET = booleanPreferencesKey("exclude_shared_diet")
+        val AUTO_FREE_SYNCED_PHOTOS = booleanPreferencesKey("auto_free_synced_photos")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -67,6 +71,7 @@ class SettingsStore(private val context: Context) {
             driveAppFolderId = prefs[Keys.DRIVE_APP_FOLDER_ID],
             drivePhotosFolderId = prefs[Keys.DRIVE_PHOTOS_FOLDER_ID],
             driveExcelFileId = prefs[Keys.DRIVE_EXCEL_FILE_ID],
+            driveBackupFileId = prefs[Keys.DRIVE_BACKUP_FILE_ID],
             lastDriveSyncAt = prefs[Keys.LAST_DRIVE_SYNC_AT] ?: 0L,
             driveBridgeUrl = prefs[Keys.DRIVE_BRIDGE_URL] ?: "",
             driveBridgeToken = prefs[Keys.DRIVE_BRIDGE_TOKEN] ?: "",
@@ -74,7 +79,8 @@ class SettingsStore(private val context: Context) {
                 ?: DriveSyncMode.OAUTH,
             driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL] ?: "",
             nutritionLookupEnabled = prefs[Keys.NUTRITION_LOOKUP_ENABLED] ?: true,
-            excludeSharedReceiptsInDiet = prefs[Keys.EXCLUDE_SHARED_DIET] ?: true
+            excludeSharedReceiptsInDiet = prefs[Keys.EXCLUDE_SHARED_DIET] ?: true,
+            autoFreeSyncedPhotos = prefs[Keys.AUTO_FREE_SYNCED_PHOTOS] ?: false
         )
     }
 
@@ -106,6 +112,10 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.EXCLUDE_SHARED_DIET] = exclude }
     }
 
+    suspend fun setAutoFreeSyncedPhotos(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_FREE_SYNCED_PHOTOS] = enabled }
+    }
+
     suspend fun setDriveBridgeConfig(url: String, token: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DRIVE_BRIDGE_URL] = url.trim()
@@ -133,6 +143,7 @@ class SettingsStore(private val context: Context) {
         appFolderId: String? = null,
         photosFolderId: String? = null,
         excelFileId: String? = null,
+        backupFileId: String? = null,
         syncedAt: Long? = null
     ) {
         context.dataStore.edit { prefs ->
@@ -140,6 +151,7 @@ class SettingsStore(private val context: Context) {
             if (appFolderId != null) prefs[Keys.DRIVE_APP_FOLDER_ID] = appFolderId
             if (photosFolderId != null) prefs[Keys.DRIVE_PHOTOS_FOLDER_ID] = photosFolderId
             if (excelFileId != null) prefs[Keys.DRIVE_EXCEL_FILE_ID] = excelFileId
+            if (backupFileId != null) prefs[Keys.DRIVE_BACKUP_FILE_ID] = backupFileId
             if (syncedAt != null) prefs[Keys.LAST_DRIVE_SYNC_AT] = syncedAt
         }
     }
@@ -150,6 +162,7 @@ class SettingsStore(private val context: Context) {
             prefs.remove(Keys.DRIVE_APP_FOLDER_ID)
             prefs.remove(Keys.DRIVE_PHOTOS_FOLDER_ID)
             prefs.remove(Keys.DRIVE_EXCEL_FILE_ID)
+            prefs.remove(Keys.DRIVE_BACKUP_FILE_ID)
             if (clearAccount) {
                 prefs.remove(Keys.DRIVE_ACCOUNT_EMAIL)
             }

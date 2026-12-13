@@ -65,7 +65,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
 import com.rherale.centimo.BuildConfig
 import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.data.DriveSyncMode
@@ -107,10 +109,15 @@ fun SettingsAiDriveScreen(
     onSaveExcelDocument: () -> Unit,
     onShareExcel: () -> Unit,
     onShareBackupZip: () -> Unit,
+    onRestoreBackupZip: () -> Unit = {},
     onSetDriveSyncMode: (DriveSyncMode) -> Unit,
     onSyncViaBridge: (String, String) -> Unit,
+    onSyncViaBridgeDataOnly: (String, String) -> Unit = { _, _ -> },
     onOpenAppsScriptPortal: () -> Unit,
     onConnectAndSyncDrive: () -> Unit,
+    onConnectAndSyncDriveDataOnly: () -> Unit = {},
+    onSetAutoFreeSyncedPhotos: (Boolean) -> Unit = {},
+    onFreeSyncedLocalPhotos: () -> Unit = {},
     onChooseGoogleAccount: () -> Unit,
     onDisconnectDrive: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -136,7 +143,25 @@ fun SettingsAiDriveScreen(
         onShowMessage(toast)
     }
 
-    val unsyncedCount = remember(receipts) { receipts.count { it.drivePhotoFileId.isNullOrBlank() } }
+    val unsyncedCount = remember(receipts) {
+        receipts.count { it.drivePhotoFileId.isNullOrBlank() && it.imagePath.isNotBlank() && File(it.imagePath).exists() }
+    }
+    val syncedLocalStats = remember(receipts) {
+        var count = 0
+        var bytes = 0L
+        receipts.forEach { r ->
+            if (!r.drivePhotoFileId.isNullOrBlank() && r.imagePath.isNotBlank()) {
+                val f = File(r.imagePath)
+                if (f.exists()) {
+                    count++
+                    bytes += f.length()
+                }
+            }
+        }
+        count to (bytes / (1024.0 * 1024.0))
+    }
+    val syncedLocalCount = syncedLocalStats.first
+    val syncedLocalMb = syncedLocalStats.second
     val heuristicCount = remember(receipts) { receipts.count { it.analysisEngine == "ocr-heuristico" } }
 
     LazyColumn(
@@ -171,9 +196,9 @@ fun SettingsAiDriveScreen(
 
                     Text(
                         if (settings.driveConnected) {
-                            "Conectado a carpeta Centimo/ · Última sincronización: ${Formatters.timestamp(settings.lastDriveSyncAt)} · Fotos pendientes: $unsyncedCount"
+                            "Sincronización bidireccional (Centimo/ + Centimo_Backup.json) · Última: ${Formatters.timestamp(settings.lastDriveSyncAt)} · Fotos por subir: $unsyncedCount"
                         } else {
-                            "Elige exportar al instante o sincronizar automáticamente tus fotos y Centimo_Gastos.xlsx con tu Drive personal."
+                            "Restaura historial al cambiar de móvil o sincroniza datos, Excel Pro y fotos en tu Google Drive (las fotos en la nube no ocupan memoria local)."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -214,9 +239,18 @@ fun SettingsAiDriveScreen(
                             Icon(Icons.Outlined.CloudSync, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (settings.driveConnected) "Sincronizar ahora ($unsyncedCount nuevas)"
-                                else "Conectar con Google Drive"
+                                if (settings.driveConnected) "Sincronizar todo ($unsyncedCount fotos nuevas)"
+                                else "Conectar y sincronizar con Drive",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = onConnectAndSyncDriveDataOnly,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sincronizar solo datos (sin fotos)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
                         OutlinedButton(
@@ -300,8 +334,56 @@ fun SettingsAiDriveScreen(
                             Icon(Icons.Outlined.CloudSync, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (settings.driveConnected) "Sincronizar ahora ($unsyncedCount fotos nuevas)"
-                                else "Probar y sincronizar con Drive"
+                                if (settings.driveConnected) "Sincronizar todo ($unsyncedCount fotos nuevas)"
+                                else "Probar y sincronizar con Drive",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { onSyncViaBridgeDataOnly(bridgeUrlInput, bridgeTokenInput) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sincronizar solo datos (sin fotos)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Borrar foto local tras subir a Drive", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Conserva tus tickets en la nube y libéralos del móvil al instante.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.autoFreeSyncedPhotos,
+                            onCheckedChange = onSetAutoFreeSyncedPhotos
+                        )
+                    }
+
+                    if (syncedLocalCount > 0) {
+                        OutlinedButton(
+                            onClick = onFreeSyncedLocalPhotos,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                String.format(
+                                    Locale.forLanguageTag("es-ES"),
+                                    "Liberar %d fotos ya en Drive (%.1f MB)",
+                                    syncedLocalCount,
+                                    syncedLocalMb
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -330,13 +412,26 @@ fun SettingsAiDriveScreen(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onShareBackupZip,
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Outlined.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Backup completo (.zip fotos + Excel)", maxLines = 1)
+                        OutlinedButton(
+                            onClick = onShareBackupZip,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.FolderZip, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Backup (.zip)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onRestoreBackupZip,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restaurar (.zip)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
 
                     Row(

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -39,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +100,9 @@ import kotlin.math.abs
 fun ReceiptDetailScreen(
     receipt: Receipt?,
     nutritionByKey: Map<String, ProductNutrition> = emptyMap(),
+    cachedDrivePhotoPath: String? = null,
+    isLoadingDrivePhoto: Boolean = false,
+    onLoadDrivePhoto: (Receipt) -> Unit = {},
     onOpenItemNutrition: (String, ReceiptItem) -> Unit = { _, _ -> },
     onShareText: (String) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
@@ -134,6 +139,14 @@ fun ReceiptDetailScreen(
     var showOcrRaw by remember { mutableStateOf(false) }
     var categoryPickerIdx by remember { mutableIntStateOf(-1) }
     var editingItemIdx by remember { mutableIntStateOf(-2) } // -1 = new item, >=0 = edit index
+
+    val resolvedPhotoPath = remember(receipt.imagePath, cachedDrivePhotoPath) {
+        when {
+            receipt.imagePath.isNotBlank() && File(receipt.imagePath).exists() -> receipt.imagePath
+            !cachedDrivePhotoPath.isNullOrBlank() && File(cachedDrivePhotoPath).exists() -> cachedDrivePhotoPath
+            else -> ""
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -190,8 +203,7 @@ fun ReceiptDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val imgFile = remember(receipt.imagePath) { File(receipt.imagePath) }
-                        if (receipt.imagePath.isNotBlank() && imgFile.exists()) {
+                        if (resolvedPhotoPath.isNotBlank()) {
                             Box(
                                 modifier = Modifier
                                     .width(88.dp)
@@ -200,7 +212,7 @@ fun ReceiptDetailScreen(
                                     .clickable { showZoomImage = true }
                             ) {
                                 AsyncImage(
-                                    model = imgFile,
+                                    model = File(resolvedPhotoPath),
                                     contentDescription = "Foto del ticket",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -217,6 +229,41 @@ fun ReceiptDetailScreen(
                                         contentDescription = "Ampliar",
                                         tint = Color.White,
                                         modifier = Modifier.padding(4.dp).size(16.dp)
+                                    )
+                                }
+                            }
+                        } else if (!receipt.drivePhotoFileId.isNullOrBlank() || !receipt.drivePhotoLink.isNullOrBlank()) {
+                            Surface(
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isLoadingDrivePhoto) { onLoadDrivePhoto(receipt) },
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    if (isLoadingDrivePhoto) {
+                                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.Outlined.CloudDone,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        if (isLoadingDrivePhoto) "Cargando..." else "En Drive\nVer foto",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                     )
                                 }
                             }
@@ -545,9 +592,9 @@ fun ReceiptDetailScreen(
         )
     }
 
-    if (showZoomImage && receipt.imagePath.isNotBlank()) {
+    if (showZoomImage && resolvedPhotoPath.isNotBlank()) {
         ZoomableReceiptImageDialog(
-            imagePath = receipt.imagePath,
+            imagePath = resolvedPhotoPath,
             onDismiss = { showZoomImage = false }
         )
     }

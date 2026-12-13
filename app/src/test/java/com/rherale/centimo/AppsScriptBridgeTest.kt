@@ -15,6 +15,10 @@ class AppsScriptBridgeTest {
         assertTrue(script.contains("""DriveApp.getRootFolder()"""))
         assertTrue(script.contains("""action === "upload_photo""""))
         assertTrue(script.contains("""action === "upload_excel""""))
+        assertTrue(script.contains("""action === "download_backup""""))
+        assertTrue(script.contains("""action === "upload_backup""""))
+        assertTrue(script.contains("""action === "download_photo""""))
+        assertTrue(script.contains("""Centimo_Backup.json"""))
     }
 
     @Test
@@ -48,5 +52,14 @@ class AppsScriptBridgeTest {
         )
         assertFalse(htmlResp.ok)
         assertTrue(htmlResp.error!!.contains("Cualquier usuario"))
+
+        val backupResp = AppsScriptDriveSyncManager.parseBridgeResponse(
+            200,
+            """{"ok":true,"found":true,"hasLegacyExcel":true,"backupJson":"{\"schemaVersion\":1}"}"""
+        )
+        assertTrue(backupResp.ok)
+        assertTrue(backupResp.found)
+        assertTrue(backupResp.hasLegacyExcel)
+        assertTrue(backupResp.backupJson?.contains("schemaVersion") == true)
     }
 }

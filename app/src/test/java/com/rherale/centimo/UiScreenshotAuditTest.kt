@@ -34,11 +34,14 @@ import com.rherale.centimo.data.AppSettings
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.DownloadState
+import com.rherale.centimo.domain.DuplicateReceiptMatch
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.domain.PendingDuplicateConfirmation
 import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.SamplePreviewData
+import com.rherale.centimo.ui.components.DuplicateReceiptDialog
 import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.ui.components.OtaUpdateDialog
 import com.rherale.centimo.ui.components.ProductNutritionSheetContent
@@ -348,7 +351,8 @@ class UiScreenshotAuditTest {
             }
         }
         composeRule.onNodeWithText("Motor IA y Google Drive").assertIsDisplayed()
-        composeRule.onNodeWithText("Conectar con Google Drive").assertIsDisplayed()
+        composeRule.onNodeWithText("Conectar y sincronizar con Drive").assertIsDisplayed()
+        composeRule.onNodeWithText("Sincronizar solo datos (sin fotos)").assertIsDisplayed()
         captureScreen("08a_settings_drive_ai.png")
 
         composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Actualizaciones OTA (GitHub)"))
@@ -521,5 +525,34 @@ class UiScreenshotAuditTest {
         }
         composeRule.onNodeWithText("Lista de la compra").assertIsDisplayed()
         captureScreen("15_shopping_list.png")
+    }
+
+    @Test
+    fun captureDuplicateDialogStep1AndStep2() {
+        val sample = SamplePreviewData.sampleReceipts.first()
+        var confirmedTwice = false
+        composeRule.setContent {
+            CentimoTheme(darkTheme = false) {
+                DuplicateReceiptDialog(
+                    pending = PendingDuplicateConfirmation(
+                        candidate = sample.copy(id = 0L, imageSha256 = "other_angle"),
+                        match = DuplicateReceiptMatch(
+                            existingReceipt = sample,
+                            reason = "Ya existe un ticket de Consum del 2026-12-12 a las 15:16 por 30,17 €."
+                        )
+                    ),
+                    onDiscard = {},
+                    onOpenExisting = {},
+                    onConfirmSaveBoth = { confirmedTwice = true }
+                )
+            }
+        }
+        composeRule.onNodeWithText("Posible ticket duplicado").assertIsDisplayed()
+        captureDialogScreen("16_duplicate_dialog.png")
+
+        composeRule.onNodeWithText("Guardar igualmente").performClick()
+        composeRule.onNodeWithText("¿Confirmas contar dos veces este ticket?").assertIsDisplayed()
+        composeRule.onNodeWithText("Sí, contar ambos").performClick()
+        org.junit.Assert.assertTrue(confirmedTwice)
     }
 }

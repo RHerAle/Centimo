@@ -13,6 +13,7 @@ import com.rherale.centimo.domain.NutritionSource
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.ShoppingItemSource
 import com.rherale.centimo.domain.ShoppingListItem
+import com.rherale.centimo.domain.SyncEntityType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -293,8 +294,107 @@ class ReceiptDatabaseMigrationTest {
         val receipts = migrated.getAllReceipts()
         assertEquals(1, receipts.size)
         assertTrue(receipts.single().isSharedHousehold)
+        assertEquals("sha256:sha_v2", receipts.single().resolvedSyncUid)
+        assertEquals(2000L, receipts.single().updatedAt)
         migrated.upsertBudget(BudgetKeys.GLOBAL, 500.0)
         assertEquals(500.0, migrated.getAllBudgets().single().monthlyLimitEur, 0.01)
+        migrated.close()
+    }
+
+    @Test
+    fun `migrates existing v3 database to v4 adding sync_uid, updated_at, and sync_tombstones`() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val dbFile = ctx.getDatabasePath("centimo.db")
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v3 ->
+            v3.execSQL(
+                """
+                CREATE TABLE receipts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    image_path TEXT NOT NULL,
+                    image_sha256 TEXT NOT NULL,
+                    merchant_name TEXT NOT NULL,
+                    store_branch TEXT NOT NULL,
+                    store_address TEXT NOT NULL,
+                    city TEXT NOT NULL,
+                    receipt_type TEXT NOT NULL,
+                    date_iso TEXT NOT NULL,
+                    time_str TEXT NOT NULL,
+                    payment_method TEXT NOT NULL,
+                    subtotal REAL,
+                    tax_total REAL,
+                    discount_total REAL NOT NULL,
+                    total REAL NOT NULL,
+                    currency TEXT NOT NULL,
+                    raw_ocr_text TEXT NOT NULL,
+                    analysis_engine TEXT NOT NULL,
+                    needs_review INTEGER NOT NULL,
+                    discrepancy_amount REAL NOT NULL,
+                    drive_photo_file_id TEXT,
+                    drive_photo_link TEXT,
+                    is_shared_household INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            v3.execSQL(
+                """
+                CREATE TABLE receipt_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+                    raw_name TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    subcategory TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    unit TEXT NOT NULL,
+                    unit_price REAL,
+                    discount REAL NOT NULL,
+                    total_price REAL NOT NULL,
+                    iva_percent REAL
+                )
+                """.trimIndent()
+            )
+            v3.execSQL("CREATE TABLE category_rules (normalized_pattern TEXT PRIMARY KEY, category TEXT NOT NULL, subcategory TEXT NOT NULL, updated_at INTEGER NOT NULL)")
+            v3.execSQL("CREATE TABLE product_nutrition_cache (match_key TEXT PRIMARY KEY, barcode TEXT, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL)")
+            v3.execSQL("CREATE TABLE diet_insights_cache (period_key TEXT PRIMARY KEY, basket_hash TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            v3.execSQL("CREATE TABLE budgets (budget_key TEXT PRIMARY KEY, monthly_limit_eur REAL NOT NULL, updated_at INTEGER NOT NULL)")
+            v3.execSQL("CREATE TABLE shopping_list_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL, reason TEXT NOT NULL, source TEXT NOT NULL, is_checked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)")
+            v3.execSQL("CREATE TABLE store_locations_cache (location_key TEXT PRIMARY KEY, merchant_name TEXT NOT NULL, address_label TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL, updated_at INTEGER NOT NULL)")
+
+            v3.execSQL(
+                """
+                INSERT INTO receipts (
+                    id, image_path, image_sha256, merchant_name, store_branch, store_address, city,
+                    receipt_type, date_iso, time_str, payment_method, subtotal, tax_total, discount_total,
+                    total, currency, raw_ocr_text, analysis_engine, needs_review, discrepancy_amount,
+                    drive_photo_file_id, drive_photo_link, is_shared_household, created_at
+                ) VALUES (
+                    11, '/tmp/f.jpg', 'sha_v3', 'Lidl', 'Av. Puerto', 'Av. Puerto 189', 'Valencia',
+                    'SUPERMERCADO', '2026-10-12', '10:00', 'Tarjeta', NULL, NULL, 0.0,
+                    22.50, 'EUR', 'raw', 'gemma-4-e4b', 0, 0.0,
+                    'drv_11', 'https://drive.google.com/11', 0, 3500
+                )
+                """.trimIndent()
+            )
+            v3.execSQL("INSERT INTO shopping_list_items (id, name, category, reason, source, is_checked, created_at) VALUES (5, 'Huevos camperos', 'LACTEOS_HUEVOS', 'Reposición', 'RESTOCK', 0, 3600)")
+            v3.version = 3
+        }
+
+        val migrated = ReceiptDatabase(ctx)
+        val r = migrated.getAllReceipts().single()
+        assertEquals("sha256:sha_v3", r.syncUid)
+        assertEquals(3500L, r.updatedAt)
+
+        val sItem = migrated.getAllShoppingListItems().single()
+        assertEquals(3600L, sItem.updatedAt)
+
+        migrated.upsertTombstone(SyncEntityType.RECEIPT, "sha256:old", 9000L)
+        assertEquals(1, migrated.getAllTombstones().size)
+        migrated.clearLocalImagePaths(listOf(r.id))
+        assertEquals("", migrated.getAllReceipts().single().imagePath)
         migrated.close()
     }
 }

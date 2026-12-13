@@ -14,6 +14,7 @@ import com.rherale.centimo.ai.ModelDownloadManager
 import com.rherale.centimo.ai.NutritionInsightPrompts
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
 import com.rherale.centimo.ai.SpanishDeterministicParser
+import com.rherale.centimo.analytics.DuplicateReceiptDetector
 import com.rherale.centimo.analytics.SmartShoppingListEngine
 import com.rherale.centimo.analytics.StoreGeocoder
 import com.rherale.centimo.data.AppSettings
@@ -38,6 +39,7 @@ import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.GeocodedStoreLocation
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.domain.PendingDuplicateConfirmation
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
@@ -73,6 +75,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -157,8 +161,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateUiState = MutableStateFlow(UpdateUiState())
     val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
 
+    private val _pendingDuplicateConfirmation = MutableStateFlow<PendingDuplicateConfirmation?>(null)
+    val pendingDuplicateConfirmation: StateFlow<PendingDuplicateConfirmation?> = _pendingDuplicateConfirmation.asStateFlow()
+
+    private val _cachedDrivePhotos = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val cachedDrivePhotos: StateFlow<Map<Long, String>> = _cachedDrivePhotos.asStateFlow()
+
+    private val _loadingDrivePhotoReceiptId = MutableStateFlow<Long?>(null)
+    val loadingDrivePhotoReceiptId: StateFlow<Long?> = _loadingDrivePhotoReceiptId.asStateFlow()
+
     private var otaDownloadJob: Job? = null
     private var lastAccessToken: String? = null
+    private var pendingOAuthSyncPhotos: Boolean = true
+    private var pendingPhotoLoadReceipt: Receipt? = null
 
     init {
         viewModelScope.launch {
@@ -210,6 +225,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     accelerator = s.accelerator,
                     categoryRules = categoryRules.value
                 )
+                val duplicateMatch = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
+                if (duplicateMatch != null) {
+                    _pendingDuplicateConfirmation.value = PendingDuplicateConfirmation(receipt, duplicateMatch)
+                    return@launch
+                }
                 val newId = repository.insertReceipt(receipt)
                 CentimoHomeWidgetProvider.requestUpdate(getApplication())
                 _statusMessage.value = "Factura guardada: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
@@ -270,9 +290,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value
                         )
-                        repository.insertReceipt(receipt)
-                        imported++
-                        if (receipt.needsReview) review++
+                        val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
+                        if (logicalDup != null) {
+                            file.delete()
+                            skipped++
+                        } else {
+                            repository.insertReceipt(receipt)
+                            imported++
+                            if (receipt.needsReview) review++
+                        }
                     }
                 } catch (_: Throwable) {
                     failed++
@@ -316,6 +342,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     accelerator = s.accelerator,
                     categoryRules = categoryRules.value
                 )
+                val duplicateMatch = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
+                if (duplicateMatch != null) {
+                    _pendingDuplicateConfirmation.value = PendingDuplicateConfirmation(receipt, duplicateMatch)
+                    return@launch
+                }
                 val newId = repository.insertReceipt(receipt)
                 CentimoHomeWidgetProvider.requestUpdate(getApplication())
                 _statusMessage.value = "PDF importado: ${receipt.merchantName} (${Formatters.euro(receipt.total)})"
@@ -373,9 +404,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             accelerator = s.accelerator,
                             categoryRules = categoryRules.value
                         )
-                        repository.insertReceipt(receipt)
-                        imported++
-                        if (receipt.needsReview) review++
+                        val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
+                        if (logicalDup != null) {
+                            file.delete()
+                            skipped++
+                        } else {
+                            repository.insertReceipt(receipt)
+                            imported++
+                            if (receipt.needsReview) review++
+                        }
                     }
                 } catch (_: Throwable) {
                     failed++
@@ -408,6 +445,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ).collect { progress ->
                     _batchProgress.value = progress
                 }
+                CentimoHomeWidgetProvider.requestUpdate(getApplication())
             } catch (t: Throwable) {
                 _batchProgress.value = BatchProgress(
                     isRunning = false,
@@ -490,28 +528,82 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun discardPendingDuplicate() {
+        val cur = _pendingDuplicateConfirmation.value ?: return
+        _pendingDuplicateConfirmation.value = null
+        val path = cur.candidate.imagePath
+        if (path.isNotBlank() && repository.receipts.value.none { it.imagePath == path }) {
+            runCatching { File(path).delete() }
+        }
+        _statusMessage.value = "Ticket duplicado descartado (no se ha contado dos veces)."
+    }
+
+    fun openExistingFromPendingDuplicate() {
+        val cur = _pendingDuplicateConfirmation.value ?: return
+        val existingId = cur.match.existingReceipt.id
+        _pendingDuplicateConfirmation.value = null
+        val path = cur.candidate.imagePath
+        if (path.isNotBlank() && repository.receipts.value.none { it.imagePath == path }) {
+            runCatching { File(path).delete() }
+        }
+        _navigateToReceiptEvents.tryEmit(existingId)
+    }
+
+    fun confirmSavePendingDuplicate() {
+        val cur = _pendingDuplicateConfirmation.value ?: return
+        _pendingDuplicateConfirmation.value = null
+        viewModelScope.launch {
+            val forcedUnique = cur.candidate.copy(
+                syncUid = "dup:${UUID.randomUUID()}",
+                updatedAt = System.currentTimeMillis()
+            )
+            val newId = repository.insertReceipt(forcedUnique)
+            CentimoHomeWidgetProvider.requestUpdate(getApplication())
+            _statusMessage.value = "Guardadas ambas copias del ticket (${Formatters.euro(forcedUnique.total)})."
+            _navigateToReceiptEvents.tryEmit(newId)
+            if (settings.value.nutritionLookupEnabled) {
+                viewModelScope.launch {
+                    forcedUnique.items.filter { it.category.isFoodCategory && it.totalPrice > 0.0 }.forEach { item ->
+                        runCatching { nutritionCoordinator.enrichItem(forcedUnique.merchantName, item, allowNetwork = true) }
+                    }
+                    CentimoHomeWidgetProvider.requestUpdate(getApplication())
+                }
+            }
+        }
+    }
+
     fun reanalyzeReceipt(receipt: Receipt, forceMode: AnalysisMode) {
         viewModelScope.launch {
-            val imgFile = File(receipt.imagePath)
-            if (!imgFile.exists()) {
-                _statusMessage.value = "No se encontró la imagen original para re-analizar."
+            val resolvedImgPath = receipt.imagePath.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: _cachedDrivePhotos.value[receipt.id]
+            val imgFile = resolvedImgPath?.let { File(it) }
+            val hasFile = imgFile != null && imgFile.exists()
+            if (!hasFile && (forceMode == AnalysisMode.VISION_PLUS_OCR || receipt.rawOcrText.isBlank())) {
+                _statusMessage.value = if (!receipt.drivePhotoFileId.isNullOrBlank()) {
+                    "Abre primero «En Drive · Ver foto» o cambia a modo IA Texto para re-analizar."
+                } else {
+                    "No se encontró la imagen original para re-analizar."
+                }
                 return@launch
             }
             _isAnalyzingSingle.value = true
             try {
                 val s = settings.value
+                val effectiveForceMode = if (!hasFile) AnalysisMode.OCR_PLUS_LLM_TEXT else forceMode
                 val analyzed = coordinator.analyzeImageFile(
-                    imageFile = imgFile,
+                    imageFile = imgFile ?: File(getApplication<Application>().cacheDir, "cloud_only_placeholder.jpg"),
                     imageSha256 = receipt.imageSha256,
                     activeModelId = s.activeModelId,
                     analysisMode = s.analysisMode,
                     accelerator = s.accelerator,
                     categoryRules = categoryRules.value,
-                    forceMode = forceMode,
+                    forceMode = effectiveForceMode,
                     cachedOcrText = receipt.rawOcrText
                 )
                 val merged = analyzed.copy(
                     id = receipt.id,
+                    imagePath = receipt.imagePath,
+                    syncUid = receipt.resolvedSyncUid,
                     drivePhotoFileId = receipt.drivePhotoFileId,
                     drivePhotoLink = receipt.drivePhotoLink,
                     createdAt = receipt.createdAt
@@ -688,7 +780,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAndShareBackupZip() {
         viewModelScope.launch {
             try {
-                val zipFile = shareExporter.generateBackupZip(receipts.value, repository.nutritionByKey.value)
+                val photoNames = shareExporter.buildBackupPhotoNameMap(receipts.value)
+                val snapshot = repository.exportSnapshot(photoNameByUid = photoNames)
+                val zipFile = shareExporter.generateBackupZip(
+                    receipts = receipts.value,
+                    nutritionByKey = repository.nutritionByKey.value,
+                    snapshot = snapshot
+                )
                 val intent = shareExporter.buildShareFileIntent(
                     file = zipFile,
                     mimeType = LocalShareExporter.MIME_ZIP,
@@ -953,12 +1051,103 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncViaAppsScriptBridge(url: String, token: String) {
+    fun setAutoFreeSyncedPhotos(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoFreeSyncedPhotos(enabled) }
+    }
+
+    fun freeSyncedLocalPhotos() {
+        viewModelScope.launch {
+            val (count, bytes) = repository.freeSyncedLocalPhotos()
+            if (count == 0) {
+                _statusMessage.value = "No hay fotos locales pendientes de liberar que estén en Drive."
+            } else {
+                val mb = bytes / (1024.0 * 1024.0)
+                _statusMessage.value = String.format(
+                    Locale.forLanguageTag("es-ES"),
+                    "Liberadas %d fotos (%.1f MB). Siguen guardadas en tu Drive.",
+                    count,
+                    mb
+                )
+            }
+        }
+    }
+
+    fun loadDrivePhotoForReceipt(activity: Activity?, receipt: Receipt) {
+        val fileId = receipt.drivePhotoFileId?.takeIf { it.isNotBlank() }
+        if (fileId == null) {
+            receipt.drivePhotoLink?.takeIf { it.isNotBlank() }?.let { openExternalUrl(it) }
+            return
+        }
+        val cacheDir = File(getApplication<Application>().cacheDir, "drive_photos").apply { mkdirs() }
+        val destFile = File(cacheDir, "$fileId.jpg")
+        if (destFile.exists() && destFile.length() > 0L) {
+            _cachedDrivePhotos.value = _cachedDrivePhotos.value + (receipt.id to destFile.absolutePath)
+            return
+        }
+
+        val s = settings.value
+        viewModelScope.launch {
+            _loadingDrivePhotoReceiptId.value = receipt.id
+            try {
+                val result = if (s.driveSyncMode == DriveSyncMode.BRIDGE && s.driveBridgeUrl.isNotBlank()) {
+                    bridgeSync.downloadPhotoToFile(s.driveBridgeUrl, s.driveBridgeToken, fileId, destFile)
+                } else if (activity != null) {
+                    val existingToken = lastAccessToken
+                    if (!existingToken.isNullOrBlank()) {
+                        driveSync.downloadPhotoToFile(existingToken, fileId, destFile)
+                    } else {
+                        val targetEmail = s.driveAccountEmail.takeIf { it.isNotBlank() }
+                        when (val outcome = driveAuth.authorizeDrive(activity, targetEmail)) {
+                            is DriveAuthOutcome.Authorized -> {
+                                lastAccessToken = outcome.accessToken
+                                driveSync.downloadPhotoToFile(outcome.accessToken, fileId, destFile)
+                            }
+                            is DriveAuthOutcome.NeedsResolution -> {
+                                pendingPhotoLoadReceipt = receipt
+                                _driveResolutionEvents.tryEmit(outcome.intentSender)
+                                return@launch
+                            }
+                            is DriveAuthOutcome.Failed -> Result.failure(IllegalStateException(outcome.message))
+                        }
+                    }
+                } else {
+                    Result.failure(IllegalStateException("Sin sesión activa de Drive"))
+                }
+
+                result.onSuccess { downloaded ->
+                    _cachedDrivePhotos.value = _cachedDrivePhotos.value + (receipt.id to downloaded.absolutePath)
+                }.onFailure {
+                    val link = receipt.drivePhotoLink
+                    if (!link.isNullOrBlank()) {
+                        openExternalUrl(link)
+                    } else {
+                        _statusMessage.value = "No se pudo descargar la foto desde Drive: ${it.message}"
+                    }
+                }
+            } finally {
+                if (_loadingDrivePhotoReceiptId.value == receipt.id) {
+                    _loadingDrivePhotoReceiptId.value = null
+                }
+            }
+        }
+    }
+
+    private fun openExternalUrl(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        _shareIntentEvents.tryEmit(intent)
+    }
+
+    fun syncViaAppsScriptBridge(url: String, token: String, syncPhotos: Boolean = true) {
         viewModelScope.launch {
             val resolvedToken = token.trim().ifBlank { settingsStore.ensureBridgeToken() }
             settingsStore.setDriveBridgeConfig(url, resolvedToken)
-            bridgeSync.syncAll(url, resolvedToken).collect { progress ->
+            bridgeSync.syncAll(url, resolvedToken, syncPhotos).collect { progress ->
                 _syncProgress.value = progress
+                if (!progress.isSyncing && progress.error == null) {
+                    CentimoHomeWidgetProvider.requestUpdate(getApplication())
+                }
             }
         }
     }
@@ -970,27 +1159,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _shareIntentEvents.tryEmit(intent)
     }
 
-    fun syncDriveSmart(activity: Activity?, onNeedSetup: () -> Unit) {
+    fun syncDriveSmart(activity: Activity?, syncPhotos: Boolean = true, onNeedSetup: () -> Unit) {
         val s = settings.value
         if (s.driveSyncMode == DriveSyncMode.BRIDGE && s.driveBridgeUrl.isNotBlank()) {
-            syncViaAppsScriptBridge(s.driveBridgeUrl, s.driveBridgeToken)
+            syncViaAppsScriptBridge(s.driveBridgeUrl, s.driveBridgeToken, syncPhotos)
         } else if (s.driveSyncMode == DriveSyncMode.OAUTH && activity != null) {
-            connectAndSyncDrive(activity)
+            connectAndSyncDrive(activity, syncPhotos = syncPhotos)
         } else {
             _statusMessage.value = "Configura el Puente rápido o OAuth en la pestaña IA y Drive."
             onNeedSetup()
         }
     }
 
-    fun connectAndSyncDrive(activity: Activity, overrideEmail: String? = null) {
+    fun connectAndSyncDrive(activity: Activity, overrideEmail: String? = null, syncPhotos: Boolean = true) {
         viewModelScope.launch {
+            pendingPhotoLoadReceipt = null
+            pendingOAuthSyncPhotos = syncPhotos
             _syncProgress.value = SyncProgress(isSyncing = true, stepLabel = "Conectando con Google Drive...")
             val targetEmail = overrideEmail?.trim()?.takeIf { it.isNotBlank() }
                 ?: settings.value.driveAccountEmail.takeIf { it.isNotBlank() }
             when (val outcome = driveAuth.authorizeDrive(activity, targetEmail)) {
                 is DriveAuthOutcome.Authorized -> {
                     (outcome.accountEmail ?: targetEmail)?.let { settingsStore.setDriveAccountEmail(it) }
-                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = true)
+                    runDriveSync(activity, outcome.accessToken, syncPhotos = syncPhotos, allowAuthRetry = true)
                 }
                 is DriveAuthOutcome.NeedsResolution -> {
                     _syncProgress.value = SyncProgress()
@@ -1008,10 +1199,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val outcome = driveAuth.handleAuthorizationResultIntent(activity, resultCode, data)) {
                 is DriveAuthOutcome.Authorized -> {
                     outcome.accountEmail?.let { settingsStore.setDriveAccountEmail(it) }
-                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = true)
+                    val photoTarget = pendingPhotoLoadReceipt
+                    pendingPhotoLoadReceipt = null
+                    if (photoTarget != null) {
+                        lastAccessToken = outcome.accessToken
+                        loadDrivePhotoForReceipt(activity, photoTarget)
+                    } else {
+                        runDriveSync(
+                            activity,
+                            outcome.accessToken,
+                            syncPhotos = pendingOAuthSyncPhotos,
+                            allowAuthRetry = true
+                        )
+                    }
                 }
                 is DriveAuthOutcome.NeedsResolution -> _driveResolutionEvents.tryEmit(outcome.intentSender)
-                is DriveAuthOutcome.Failed -> _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
+                is DriveAuthOutcome.Failed -> {
+                    pendingPhotoLoadReceipt = null
+                    _syncProgress.value = SyncProgress(isSyncing = false, error = outcome.message)
+                }
             }
         }
     }
@@ -1050,15 +1256,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runDriveSync(
         activity: Activity,
         accessToken: String,
+        syncPhotos: Boolean = true,
         allowAuthRetry: Boolean
     ) {
         lastAccessToken = accessToken
         var needsReauth = false
-        driveSync.syncAll(accessToken).collect { progress ->
+        driveSync.syncAll(accessToken, syncPhotos).collect { progress ->
             if (progress.authExpired && allowAuthRetry) {
                 needsReauth = true
             } else {
                 _syncProgress.value = progress
+                if (!progress.isSyncing && progress.error == null) {
+                    CentimoHomeWidgetProvider.requestUpdate(getApplication())
+                }
             }
         }
         if (needsReauth) {
@@ -1072,7 +1282,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             when (val outcome = driveAuth.authorizeDrive(activity, targetEmail)) {
                 is DriveAuthOutcome.Authorized -> {
                     (outcome.accountEmail ?: targetEmail)?.let { settingsStore.setDriveAccountEmail(it) }
-                    runDriveSync(activity, outcome.accessToken, allowAuthRetry = false)
+                    runDriveSync(activity, outcome.accessToken, syncPhotos = syncPhotos, allowAuthRetry = false)
                 }
                 is DriveAuthOutcome.NeedsResolution -> {
                     _syncProgress.value = SyncProgress()

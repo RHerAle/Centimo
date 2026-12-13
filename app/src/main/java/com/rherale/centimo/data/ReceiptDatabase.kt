@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.rherale.centimo.domain.AiDietCoachingReport
+import com.rherale.centimo.domain.BackupMergeResult
 import com.rherale.centimo.domain.BudgetEntry
 import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.ExpenseCategory
@@ -15,6 +16,8 @@ import com.rherale.centimo.domain.ReceiptItem
 import com.rherale.centimo.domain.ReceiptType
 import com.rherale.centimo.domain.ShoppingItemSource
 import com.rherale.centimo.domain.ShoppingListItem
+import com.rherale.centimo.domain.SyncEntityType
+import com.rherale.centimo.domain.SyncTombstone
 import kotlinx.serialization.json.Json
 
 class ReceiptDatabase(context: Context) :
@@ -52,7 +55,9 @@ class ReceiptDatabase(context: Context) :
                 drive_photo_file_id TEXT,
                 drive_photo_link TEXT,
                 is_shared_household INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                sync_uid TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -86,9 +91,11 @@ class ReceiptDatabase(context: Context) :
         )
         db.execSQL("CREATE INDEX idx_receipts_sha256 ON receipts(image_sha256)")
         db.execSQL("CREATE INDEX idx_receipts_date ON receipts(date_iso DESC, time_str DESC)")
+        db.execSQL("CREATE INDEX idx_receipts_sync_uid ON receipts(sync_uid)")
         db.execSQL("CREATE INDEX idx_items_receipt_id ON receipt_items(receipt_id)")
         createNutritionTables(db)
         createInsightsTables(db)
+        createSyncTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -101,6 +108,38 @@ class ReceiptDatabase(context: Context) :
         if (oldVersion < 3) {
             createInsightsTables(db)
         }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE receipts ADD COLUMN sync_uid TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE receipts ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0") }
+            db.execSQL(
+                """
+                UPDATE receipts
+                SET sync_uid = CASE
+                    WHEN image_sha256 != '' THEN 'sha256:' || image_sha256
+                    ELSE 'manual:' || id || ':' || created_at
+                END
+                WHERE sync_uid = ''
+                """.trimIndent()
+            )
+            db.execSQL("UPDATE receipts SET updated_at = created_at WHERE updated_at = 0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_receipts_sync_uid ON receipts(sync_uid)")
+            runCatching { db.execSQL("ALTER TABLE shopping_list_items ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0") }
+            db.execSQL("UPDATE shopping_list_items SET updated_at = created_at WHERE updated_at = 0")
+            createSyncTables(db)
+        }
+    }
+
+    private fun createSyncTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY (entity_type, entity_key)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createInsightsTables(db: SQLiteDatabase) {
@@ -122,7 +161,8 @@ class ReceiptDatabase(context: Context) :
                 reason TEXT NOT NULL,
                 source TEXT NOT NULL,
                 is_checked INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -289,6 +329,13 @@ class ReceiptDatabase(context: Context) :
                         drivePhotoLink = c.getStringOrNull("drive_photo_link"),
                         isSharedHousehold = c.getInt(c.getColumnIndexOrThrow("is_shared_household")) == 1,
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+                        syncUid = c.getStringOrNull("sync_uid").orEmpty().ifBlank {
+                            val sha = c.getString(c.getColumnIndexOrThrow("image_sha256"))
+                            val ca = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                            if (sha.isNotBlank()) "sha256:$sha" else "manual:$id:$ca"
+                        },
+                        updatedAt = c.getDoubleOrNull("updated_at")?.toLong()?.takeIf { it > 0L }
+                            ?: c.getLong(c.getColumnIndexOrThrow("created_at")),
                         items = itemsByReceipt[id] ?: emptyList()
                     )
                 )
@@ -332,6 +379,7 @@ class ReceiptDatabase(context: Context) :
     fun updateCategoryForMatchingItems(pattern: String, category: ExpenseCategory, subcategory: String) {
         val p = pattern.trim().uppercase()
         if (p.isEmpty()) return
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("category", category.name)
             put("subcategory", subcategory)
@@ -341,6 +389,17 @@ class ReceiptDatabase(context: Context) :
             values,
             "UPPER(normalized_name) = ? OR UPPER(raw_name) = ?",
             arrayOf(p, p)
+        )
+        writableDatabase.execSQL(
+            """
+            UPDATE receipts
+            SET updated_at = ?
+            WHERE id IN (
+                SELECT DISTINCT receipt_id FROM receipt_items
+                WHERE UPPER(normalized_name) = ? OR UPPER(raw_name) = ?
+            )
+            """.trimIndent(),
+            arrayOf<Any>(now, p, p)
         )
     }
 
@@ -441,11 +500,13 @@ class ReceiptDatabase(context: Context) :
     fun getAllShoppingListItems(): List<ShoppingListItem> {
         val list = mutableListOf<ShoppingListItem>()
         readableDatabase.rawQuery(
-            "SELECT id, name, category, reason, source, is_checked, created_at FROM shopping_list_items ORDER BY is_checked ASC, created_at DESC",
+            "SELECT id, name, category, reason, source, is_checked, created_at, updated_at FROM shopping_list_items ORDER BY is_checked ASC, created_at DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
                 val src = runCatching { ShoppingItemSource.valueOf(c.getString(4)) }.getOrDefault(ShoppingItemSource.MANUAL)
+                val created = c.getLong(6)
+                val updated = c.getLong(7).takeIf { it > 0L } ?: created
                 list += ShoppingListItem(
                     id = c.getLong(0),
                     name = c.getString(1),
@@ -453,7 +514,8 @@ class ReceiptDatabase(context: Context) :
                     reason = c.getString(3),
                     source = src,
                     isChecked = c.getInt(5) == 1,
-                    createdAt = c.getLong(6)
+                    createdAt = created,
+                    updatedAt = updated
                 )
             }
         }
@@ -468,12 +530,16 @@ class ReceiptDatabase(context: Context) :
             put("source", item.source.name)
             put("is_checked", if (item.isChecked) 1 else 0)
             put("created_at", item.createdAt)
+            put("updated_at", item.updatedAt)
         }
         return writableDatabase.insertOrThrow("shopping_list_items", null, values)
     }
 
     fun toggleShoppingItem(id: Long, checked: Boolean) {
-        val values = ContentValues().apply { put("is_checked", if (checked) 1 else 0) }
+        val values = ContentValues().apply {
+            put("is_checked", if (checked) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
         writableDatabase.update("shopping_list_items", values, "id = ?", arrayOf(id.toString()))
     }
 
@@ -520,6 +586,177 @@ class ReceiptDatabase(context: Context) :
         writableDatabase.insertWithOnConflict("store_locations_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    // --- Cloud Sync Helpers & Tombstones ---
+
+    fun updateReceiptImagePath(receiptId: Long, imagePath: String) {
+        val values = ContentValues().apply { put("image_path", imagePath) }
+        writableDatabase.update("receipts", values, "id = ?", arrayOf(receiptId.toString()))
+    }
+
+    fun clearLocalImagePaths(receiptIds: List<Long>) {
+        if (receiptIds.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply { put("image_path", "") }
+            receiptIds.forEach { id ->
+                db.update("receipts", values, "id = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getAllTombstones(): List<SyncTombstone> {
+        val list = mutableListOf<SyncTombstone>()
+        readableDatabase.rawQuery(
+            "SELECT entity_type, entity_key, deleted_at FROM sync_tombstones",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val type = runCatching { SyncEntityType.valueOf(c.getString(0)) }.getOrNull() ?: continue
+                list += SyncTombstone(
+                    entityType = type,
+                    entityKey = c.getString(1),
+                    deletedAt = c.getLong(2)
+                )
+            }
+        }
+        return list
+    }
+
+    fun upsertTombstone(entityType: SyncEntityType, entityKey: String, deletedAt: Long = System.currentTimeMillis()) {
+        if (entityKey.isBlank()) return
+        val values = ContentValues().apply {
+            put("entity_type", entityType.name)
+            put("entity_key", entityKey)
+            put("deleted_at", deletedAt)
+        }
+        writableDatabase.insertWithOnConflict("sync_tombstones", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteTombstone(entityType: SyncEntityType, entityKey: String) {
+        writableDatabase.delete(
+            "sync_tombstones",
+            "entity_type = ? AND entity_key = ?",
+            arrayOf(entityType.name, entityKey)
+        )
+    }
+
+    fun applyMergedState(result: BackupMergeResult) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val keepIds = result.receipts.mapNotNull { it.id.takeIf { id -> id > 0L } }.toSet()
+            readableDatabase.rawQuery("SELECT id FROM receipts", null).use { c ->
+                val toDelete = mutableListOf<Long>()
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    if (id !in keepIds) toDelete += id
+                }
+                toDelete.forEach { id ->
+                    db.delete("receipts", "id = ?", arrayOf(id.toString()))
+                }
+            }
+
+            result.receipts.forEach { r ->
+                val normalized = r.copy(syncUid = r.resolvedSyncUid)
+                if (normalized.id > 0L) {
+                    val updated = db.update("receipts", normalized.toContentValues(), "id = ?", arrayOf(normalized.id.toString()))
+                    if (updated > 0) {
+                        db.delete("receipt_items", "receipt_id = ?", arrayOf(normalized.id.toString()))
+                        normalized.items.forEach { item ->
+                            db.insertOrThrow("receipt_items", null, item.toContentValues(normalized.id))
+                        }
+                    } else {
+                        val newId = db.insertOrThrow("receipts", null, normalized.toContentValues())
+                        normalized.items.forEach { item ->
+                            db.insertOrThrow("receipt_items", null, item.toContentValues(newId))
+                        }
+                    }
+                } else {
+                    val newId = db.insertOrThrow("receipts", null, normalized.toContentValues())
+                    normalized.items.forEach { item ->
+                        db.insertOrThrow("receipt_items", null, item.toContentValues(newId))
+                    }
+                }
+            }
+
+            db.delete("category_rules", null, null)
+            result.categoryRules.forEach { rule ->
+                val values = ContentValues().apply {
+                    put("normalized_pattern", rule.normalizedPattern.trim().uppercase())
+                    put("category", rule.category.name)
+                    put("subcategory", rule.subcategory)
+                    put("updated_at", rule.updatedAt)
+                }
+                db.insertWithOnConflict("category_rules", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.delete("budgets", null, null)
+            result.budgets.forEach { b ->
+                val values = ContentValues().apply {
+                    put("budget_key", b.budgetKey)
+                    put("monthly_limit_eur", b.monthlyLimitEur)
+                    put("updated_at", b.updatedAt)
+                }
+                db.insertWithOnConflict("budgets", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.delete("shopping_list_items", null, null)
+            result.shoppingList.forEach { item ->
+                val values = ContentValues().apply {
+                    put("name", item.name.trim())
+                    put("category", item.category.name)
+                    put("reason", item.reason)
+                    put("source", item.source.name)
+                    put("is_checked", if (item.isChecked) 1 else 0)
+                    put("created_at", item.createdAt)
+                    put("updated_at", item.updatedAt)
+                }
+                db.insertOrThrow("shopping_list_items", null, values)
+            }
+
+            result.nutritionCache.values.forEach { nutrition ->
+                val payload = json.encodeToString(ProductNutrition.serializer(), nutrition)
+                val values = ContentValues().apply {
+                    put("match_key", nutrition.matchKey)
+                    if (nutrition.barcode != null) put("barcode", nutrition.barcode) else putNull("barcode")
+                    put("payload_json", payload)
+                    put("updated_at", nutrition.updatedAt)
+                }
+                db.insertWithOnConflict("product_nutrition_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            result.storeLocations.values.forEach { loc ->
+                val values = ContentValues().apply {
+                    put("location_key", loc.locationKey)
+                    put("merchant_name", loc.merchantName)
+                    put("address_label", loc.addressLabel)
+                    put("latitude", loc.latitude)
+                    put("longitude", loc.longitude)
+                    put("updated_at", loc.updatedAt)
+                }
+                db.insertWithOnConflict("store_locations_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.delete("sync_tombstones", null, null)
+            result.tombstones.forEach { t ->
+                val values = ContentValues().apply {
+                    put("entity_type", t.entityType.name)
+                    put("entity_key", t.entityKey)
+                    put("deleted_at", t.deletedAt)
+                }
+                db.insertWithOnConflict("sync_tombstones", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun Receipt.toContentValues(): ContentValues = ContentValues().apply {
         put("image_path", imagePath)
         put("image_sha256", imageSha256)
@@ -544,6 +781,8 @@ class ReceiptDatabase(context: Context) :
         if (drivePhotoLink != null) put("drive_photo_link", drivePhotoLink) else putNull("drive_photo_link")
         put("is_shared_household", if (isSharedHousehold) 1 else 0)
         put("created_at", createdAt)
+        put("sync_uid", resolvedSyncUid)
+        put("updated_at", updatedAt)
     }
 
     private fun ReceiptItem.toContentValues(receiptId: Long): ContentValues = ContentValues().apply {
@@ -572,7 +811,7 @@ class ReceiptDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "centimo.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         private val json = Json {
             ignoreUnknownKeys = true

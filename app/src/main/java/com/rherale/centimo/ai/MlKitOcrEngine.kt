@@ -15,7 +15,7 @@ import java.io.File
 
 class MlKitOcrEngine {
 
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     suspend fun recognizeFile(imageFile: File): String = withContext(Dispatchers.Default) {
         val bitmap = decodeOrientedBitmap(imageFile, maxDimension = 4200)

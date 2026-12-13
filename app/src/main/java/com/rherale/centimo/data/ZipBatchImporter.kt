@@ -3,9 +3,11 @@ package com.rherale.centimo.data
 import android.content.Context
 import android.net.Uri
 import com.rherale.centimo.ai.ReceiptAnalysisCoordinator
+import com.rherale.centimo.analytics.DuplicateReceiptDetector
 import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AnalysisMode
 import com.rherale.centimo.domain.BatchProgress
+import com.rherale.centimo.export.LocalShareExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -20,6 +22,7 @@ class ZipBatchImporter(
 ) {
 
     private data class StagedImage(
+        val entryName: String,
         val file: File,
         val sha256: String,
         val displayName: String
@@ -42,6 +45,7 @@ class ZipBatchImporter(
         )
 
         val staged = mutableListOf<StagedImage>()
+        var backupJsonText: String? = null
         var skippedDuplicates = 0
         val seenInBatch = mutableSetOf<String>()
 
@@ -52,19 +56,23 @@ class ZipBatchImporter(
                     val entryName = entry.name
                     val baseName = entryName.substringAfterLast('/')
                     val ext = baseName.substringAfterLast('.', "").lowercase()
-                    val shouldSkip = entry.isDirectory ||
-                        entryName.startsWith("__MACOSX") ||
-                        baseName.startsWith(".") ||
-                        ext !in allowedExt
+                    if (!entry.isDirectory && entryName == LocalShareExporter.BACKUP_JSON_ENTRY) {
+                        backupJsonText = zis.readBytes().toString(Charsets.UTF_8)
+                    } else {
+                        val shouldSkip = entry.isDirectory ||
+                            entryName.startsWith("__MACOSX") ||
+                            baseName.startsWith(".") ||
+                            ext !in allowedExt
 
-                    if (!shouldSkip) {
-                        val (file, sha256) = coordinator.copyStreamToManagedFile(zis, ext)
-                        if (sha256 in seenInBatch || repository.hasSha256(sha256)) {
-                            file.delete()
-                            skippedDuplicates++
-                        } else {
-                            seenInBatch.add(sha256)
-                            staged.add(StagedImage(file, sha256, baseName))
+                        if (!shouldSkip) {
+                            val (file, sha256) = coordinator.copyStreamToManagedFile(zis, ext)
+                            if (sha256 in seenInBatch) {
+                                file.delete()
+                                skippedDuplicates++
+                            } else {
+                                seenInBatch.add(sha256)
+                                staged.add(StagedImage(entryName, file, sha256, baseName))
+                            }
                         }
                     }
                     zis.closeEntry()
@@ -72,7 +80,78 @@ class ZipBatchImporter(
             }
         } ?: throw IllegalStateException("No se pudo abrir el archivo .zip seleccionado")
 
-        val total = staged.size
+        // Modo Restauración 1:1 si el .zip incluye Centimo_Backup.json
+        val rawBackup = backupJsonText
+        if (!rawBackup.isNullOrBlank()) {
+            val remote = runCatching { BackupMergeEngine.decodeSnapshot(rawBackup) }.getOrNull()
+            if (remote != null) {
+                emit(
+                    BatchProgress(
+                        isRunning = true,
+                        title = "Restaurando copia de Céntimo",
+                        current = 1,
+                        total = 2,
+                        currentLabel = "${remote.receipts.size} facturas · reglas y presupuestos..."
+                    )
+                )
+                val local = repository.buildLocalSnapshotForMerge()
+                val merged = BackupMergeEngine.merge(local, remote)
+                repository.applyMergedSnapshot(merged)
+
+                val stagedByEntry = staged.associateBy { it.entryName }
+                val stagedBySha = staged.associateBy { it.sha256 }
+                val usedPaths = mutableSetOf<String>()
+
+                for (r in repository.receipts.value) {
+                    val hasLocal = r.imagePath.isNotBlank() && File(r.imagePath).exists()
+                    if (hasLocal) continue
+                    val targetEntryName = merged.backupPhotoByUid[r.resolvedSyncUid]
+                    val matched = targetEntryName?.let { stagedByEntry[it] }
+                        ?: r.imageSha256.takeIf { it.isNotBlank() }?.let { stagedBySha[it] }
+                    if (matched != null && matched.file.exists()) {
+                        repository.updateReceiptImagePath(r.id, matched.file.absolutePath)
+                        usedPaths += matched.file.absolutePath
+                    }
+                }
+                staged.forEach { img ->
+                    if (img.file.absolutePath !in usedPaths) {
+                        img.file.delete()
+                    }
+                }
+
+                val total = merged.receipts.size
+                emit(
+                    BatchProgress(
+                        isRunning = false,
+                        title = "Copia restaurada",
+                        current = 2,
+                        total = 2,
+                        importedCount = merged.receiptsAdded,
+                        completedMessage = buildString {
+                            append("Copia .zip restaurada ($total facturas en total): ")
+                            append("+${merged.receiptsAdded} nuevas, ")
+                            append("${merged.receiptsUpdated} actualizadas")
+                            if (merged.receiptsDeleted > 0) append(", ${merged.receiptsDeleted} eliminadas")
+                            append(".")
+                        }
+                    )
+                )
+                return@flow
+            }
+        }
+
+        // Modo importación masiva de fotos nuevas (OMITIR duplicados por hash exacto o contenido lógico)
+        val filteredStaged = mutableListOf<StagedImage>()
+        for (img in staged) {
+            if (repository.hasSha256(img.sha256)) {
+                img.file.delete()
+                skippedDuplicates++
+            } else {
+                filteredStaged += img
+            }
+        }
+
+        val total = filteredStaged.size
         if (total == 0) {
             emit(
                 BatchProgress(
@@ -93,7 +172,7 @@ class ZipBatchImporter(
         var reviewNeeded = 0
         var failed = 0
 
-        staged.forEachIndexed { idx, item ->
+        filteredStaged.forEachIndexed { idx, item ->
             emit(
                 BatchProgress(
                     isRunning = true,
@@ -118,9 +197,15 @@ class ZipBatchImporter(
                     accelerator = accelerator,
                     categoryRules = rules
                 )
-                repository.insertReceipt(receipt)
-                imported++
-                if (receipt.needsReview) reviewNeeded++
+                val logicalDup = DuplicateReceiptDetector.findPotentialDuplicate(receipt, repository.receipts.value)
+                if (logicalDup != null) {
+                    item.file.delete()
+                    skippedDuplicates++
+                } else {
+                    repository.insertReceipt(receipt)
+                    imported++
+                    if (receipt.needsReview) reviewNeeded++
+                }
             } catch (_: Throwable) {
                 failed++
             }

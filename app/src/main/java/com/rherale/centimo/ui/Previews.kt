@@ -13,6 +13,7 @@ import com.rherale.centimo.domain.CategoryRule
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.domain.DietaryFoodGroup
 import com.rherale.centimo.domain.DownloadState
+import com.rherale.centimo.domain.DuplicateReceiptMatch
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.HealthierAlternative
 import com.rherale.centimo.domain.MatchConfidence
@@ -21,6 +22,7 @@ import com.rherale.centimo.domain.NutrimentsPer100g
 import com.rherale.centimo.domain.NutritionKeys
 import com.rherale.centimo.domain.NutritionSource
 import com.rherale.centimo.domain.NutritionSyncProgress
+import com.rherale.centimo.domain.PendingDuplicateConfirmation
 import com.rherale.centimo.domain.ProductNutrition
 import com.rherale.centimo.domain.Receipt
 import com.rherale.centimo.domain.ReceiptItem
@@ -28,6 +30,7 @@ import com.rherale.centimo.domain.ReceiptType
 import com.rherale.centimo.domain.ShoppingItemSource
 import com.rherale.centimo.domain.ShoppingListItem
 import com.rherale.centimo.nutrition.DietAnalyzer
+import com.rherale.centimo.ui.components.DuplicateReceiptDialogContent
 import com.rherale.centimo.ui.screens.AnalyticsScreen
 import com.rherale.centimo.ui.screens.DashboardScreen
 import com.rherale.centimo.ui.screens.NutritionScreen
@@ -390,6 +393,24 @@ fun PreviewShoppingListLight() {
             onDeleteItem = {},
             onClearChecked = {},
             onShareList = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+fun PreviewDuplicateDialogLight() {
+    val sample = SamplePreviewData.sampleReceipts.first()
+    CentimoTheme(darkTheme = false) {
+        DuplicateReceiptDialogContent(
+            pending = PendingDuplicateConfirmation(
+                candidate = sample.copy(id = 0L, imageSha256 = "new_angle"),
+                match = DuplicateReceiptMatch(
+                    existingReceipt = sample,
+                    reason = "Ya existe un ticket de Consum del 2026-12-12 a las 15:16 por 30,17 €."
+                )
+            ),
+            step = 1
         )
     }
 }

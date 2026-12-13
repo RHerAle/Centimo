@@ -64,6 +64,7 @@ import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.DietWindow
 import com.rherale.centimo.nutrition.DietAnalyzer
 import com.rherale.centimo.ui.components.BatchProgressDialog
+import com.rherale.centimo.ui.components.DuplicateReceiptDialog
 import com.rherale.centimo.ui.components.NutritionSheetState
 import com.rherale.centimo.ui.components.OtaUpdateDialog
 import com.rherale.centimo.ui.components.ProductNutritionBottomSheet
@@ -112,6 +113,9 @@ fun AppNavHost(viewModel: AppViewModel) {
     val isGeneratingDietCoach by viewModel.isGeneratingDietCoach.collectAsState()
     val activeNutritionSheet by viewModel.activeNutritionSheet.collectAsState()
     val updateUiState by viewModel.updateUiState.collectAsState()
+    val pendingDuplicateConfirmation by viewModel.pendingDuplicateConfirmation.collectAsState()
+    val cachedDrivePhotos by viewModel.cachedDrivePhotos.collectAsState()
+    val loadingDrivePhotoReceiptId by viewModel.loadingDrivePhotoReceiptId.collectAsState()
     val isAnalyzingSingle by viewModel.isAnalyzingSingle.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
 
@@ -526,13 +530,23 @@ fun AppNavHost(viewModel: AppViewModel) {
                     onSaveExcelDocument = { createExcelLauncher.launch("Centimo_Gastos.xlsx") },
                     onShareExcel = { viewModel.exportAndShareExcel() },
                     onShareBackupZip = { viewModel.exportAndShareBackupZip() },
+                    onRestoreBackupZip = {
+                        zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    },
                     onSetDriveSyncMode = { viewModel.setDriveSyncMode(it) },
-                    onSyncViaBridge = { url, token -> viewModel.syncViaAppsScriptBridge(url, token) },
+                    onSyncViaBridge = { url, token -> viewModel.syncViaAppsScriptBridge(url, token, syncPhotos = true) },
+                    onSyncViaBridgeDataOnly = { url, token -> viewModel.syncViaAppsScriptBridge(url, token, syncPhotos = false) },
                     onOpenAppsScriptPortal = { viewModel.openAppsScriptPortal() },
                     onConnectAndSyncDrive = {
                         val act = context as? Activity
-                        if (act != null) viewModel.connectAndSyncDrive(act)
+                        if (act != null) viewModel.connectAndSyncDrive(act, syncPhotos = true)
                     },
+                    onConnectAndSyncDriveDataOnly = {
+                        val act = context as? Activity
+                        if (act != null) viewModel.connectAndSyncDrive(act, syncPhotos = false)
+                    },
+                    onSetAutoFreeSyncedPhotos = { viewModel.setAutoFreeSyncedPhotos(it) },
+                    onFreeSyncedLocalPhotos = { viewModel.freeSyncedLocalPhotos() },
                     onChooseGoogleAccount = {
                         accountPickerLauncher.launch(viewModel.buildChooseGoogleAccountIntent())
                     },
@@ -553,6 +567,9 @@ fun AppNavHost(viewModel: AppViewModel) {
                 ReceiptDetailScreen(
                     receipt = receipt,
                     nutritionByKey = nutritionByKey,
+                    cachedDrivePhotoPath = receipt?.let { cachedDrivePhotos[it.id] },
+                    isLoadingDrivePhoto = receipt != null && loadingDrivePhotoReceiptId == receipt.id,
+                    onLoadDrivePhoto = { target -> viewModel.loadDrivePhotoForReceipt(context as? Activity, target) },
                     onOpenItemNutrition = { merchant, item ->
                         viewModel.openItemNutrition(merchant, item)
                     },
@@ -605,6 +622,13 @@ fun AppNavHost(viewModel: AppViewModel) {
     SyncProgressDialog(
         progress = syncProgress,
         onDismiss = { viewModel.dismissSyncProgress() }
+    )
+
+    DuplicateReceiptDialog(
+        pending = pendingDuplicateConfirmation,
+        onDiscard = { viewModel.discardPendingDuplicate() },
+        onOpenExisting = { _ -> viewModel.openExistingFromPendingDuplicate() },
+        onConfirmSaveBoth = { viewModel.confirmSavePendingDuplicate() }
     )
 
     OtaUpdateDialog(

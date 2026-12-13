@@ -185,6 +185,7 @@ fun DashboardScreen(
             item {
                 EmptyDashboardCard(
                     onImportZip = onImportZip,
+                    onRestoreFromDrive = onSyncDrive,
                     onScan = onOpenScanSheet,
                     onOpenAiSettings = onOpenAiSettings
                 )
@@ -546,6 +547,7 @@ private fun EditBudgetsDialog(
 @Composable
 private fun EmptyDashboardCard(
     onImportZip: () -> Unit,
+    onRestoreFromDrive: () -> Unit = {},
     onScan: () -> Unit,
     onOpenAiSettings: () -> Unit
 ) {
@@ -561,7 +563,7 @@ private fun EmptyDashboardCard(
         ) {
             Text("Bienvenido a tu control de gastos", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Empieza escaneando un ticket con la cámara, eligiendo fotos de tu galería o importando un archivo .zip con tus facturas.",
+                "Empieza escaneando un ticket con la cámara, importando un archivo .zip o restaurando tus datos desde Google Drive.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -572,6 +574,14 @@ private fun EmptyDashboardCard(
                 Icon(Icons.Outlined.FolderZip, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Importar facturas desde .zip")
+            }
+            OutlinedButton(
+                onClick = onRestoreFromDrive,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Restaurar desde Google Drive")
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

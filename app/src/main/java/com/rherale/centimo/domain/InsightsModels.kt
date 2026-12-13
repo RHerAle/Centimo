@@ -46,6 +46,7 @@ object BudgetKeys {
     fun forCategory(cat: ExpenseCategory): String = "CAT:${cat.name}"
 }
 
+@Serializable
 data class BudgetEntry(
     val budgetKey: String,
     val monthlyLimitEur: Double,
@@ -84,6 +85,7 @@ enum class ShoppingItemSource(val labelEs: String) {
     MANUAL("Manual")
 }
 
+@Serializable
 data class ShoppingListItem(
     val id: Long = 0L,
     val name: String,
@@ -91,9 +93,14 @@ data class ShoppingListItem(
     val reason: String = "",
     val source: ShoppingItemSource = ShoppingItemSource.MANUAL,
     val isChecked: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
-)
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = createdAt
+) {
+    val normalizedKey: String
+        get() = name.trim().uppercase()
+}
 
+@Serializable
 data class GeocodedStoreLocation(
     val locationKey: String,
     val merchantName: String,

@@ -120,8 +120,14 @@ data class Receipt(
     val drivePhotoLink: String? = null,
     val isSharedHousehold: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    val syncUid: String = "",
+    val updatedAt: Long = createdAt,
     val items: List<ReceiptItem> = emptyList()
 ) {
+    val resolvedSyncUid: String
+        get() = syncUid.ifBlank {
+            if (imageSha256.isNotBlank()) "sha256:$imageSha256" else "manual:$id:$createdAt"
+        }
     val itemsSum: Double
         get() = items.sumOf { it.totalPrice }
 
@@ -147,6 +153,7 @@ data class Receipt(
         }
 }
 
+@Serializable
 data class CategoryRule(
     val normalizedPattern: String,
     val category: ExpenseCategory,

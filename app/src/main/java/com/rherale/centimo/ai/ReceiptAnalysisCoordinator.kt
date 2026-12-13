@@ -3,6 +3,7 @@ package com.rherale.centimo.ai
 import android.content.Context
 import android.net.Uri
 import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiEngineRuntime
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.AnalysisMode
@@ -21,7 +22,8 @@ class ReceiptAnalysisCoordinator(
     private val ocrEngine: MlKitOcrEngine,
     private val aiEngine: LiteRtLmReceiptEngine,
     private val modelManager: ModelDownloadManager,
-    private val paddleOcrEngine: PaddleOcrEngine? = null
+    private val paddleOcrEngine: PaddleOcrEngine? = null,
+    private val llamaEngine: LlamaCppReceiptEngine? = null
 ) {
 
     private val receiptsDir = File(context.filesDir, "receipts").apply { mkdirs() }
@@ -34,10 +36,18 @@ class ReceiptAnalysisCoordinator(
     var lastAiFailureReason: String? = null
         private set
 
-    fun currentBackendLabel(): String = aiEngine.activeBackendLabel
+    fun currentBackendLabel(activeModelId: String? = null): String {
+        val spec = activeModelId?.let { AiModelCatalog.byId(it) }
+        return if (spec?.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null) {
+            llamaEngine.activeBackendLabel
+        } else {
+            aiEngine.activeBackendLabel
+        }
+    }
 
     fun cancelActiveAiInference() {
         aiEngine.cancelActiveInference()
+        llamaEngine?.cancelActiveInference()
     }
 
     suspend fun copyUriToManagedFile(uri: Uri): Pair<File, String> = withContext(Dispatchers.IO) {
@@ -169,11 +179,22 @@ class ReceiptAnalysisCoordinator(
                     categoryRules = categoryRules,
                     allowVisionEscalation = allowVisionEscalation
                 )
-                val tokSec = aiEngine.lastMetrics?.decodeTokPerSec ?: 0.0
-                lastRunEngineLabel = if (tokSec > 0.5) {
-                    String.format(java.util.Locale.forLanguageTag("es-ES"), "%s (%.1f tok/s)", aiEngine.activeBackendLabel, tokSec)
+                val activeMetrics = if (spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null) {
+                    llamaEngine.lastMetrics
+                } else {
+                    aiEngine.lastMetrics
+                }
+                val backendName = if (spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null) {
+                    llamaEngine.activeBackendLabel
                 } else {
                     aiEngine.activeBackendLabel
+                }
+                val tokSec = activeMetrics?.decodeTokPerSec ?: 0.0
+                val kvTag = if (activeMetrics?.kvReused == true) " · 0-Prefill" else ""
+                lastRunEngineLabel = if (tokSec > 0.5) {
+                    String.format(java.util.Locale.forLanguageTag("es-ES"), "%s%s (%.1f tok/s)", backendName, kvTag, tokSec)
+                } else {
+                    "$backendName$kvTag"
                 }
                 if (aiReceipt != null) {
                     if (aiReceipt.needsReview && !deterministic.needsReview && !bypassFastPath && forceMode == null) {
@@ -218,7 +239,8 @@ class ReceiptAnalysisCoordinator(
         categoryRules: List<CategoryRule>,
         allowVisionEscalation: Boolean = true
     ): Receipt? {
-        val shouldUseVisionDirectly = mode == AnalysisMode.VISION_PLUS_OCR && spec.supportsVision
+        val useLlamaCpp = spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null
+        val shouldUseVisionDirectly = !useLlamaCpp && mode == AnalysisMode.VISION_PLUS_OCR && spec.supportsVision
         if (shouldUseVisionDirectly) {
             val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
             val json = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)
@@ -251,7 +273,11 @@ class ReceiptAnalysisCoordinator(
                 indexedItems = indexedItems
             )
             val enrichRun = runCatching {
-                val res = aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
+                val res = if (useLlamaCpp) {
+                    llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt)
+                } else {
+                    aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
+                }
                 ReceiptJsonParser.applyEnrichmentJson(
                     baseReceipt = deterministic,
                     jsonText = res.text,
@@ -265,7 +291,11 @@ class ReceiptAnalysisCoordinator(
         }
 
         // Paso 1 completo: OCR espacial + IA de texto (cuando hay descuadre real o faltan artículos)
-        val textJson = aiEngine.analyzeTextOnly(modelFile, spec, accelerator, ocrText)
+        val textJson = if (useLlamaCpp) {
+            llamaEngine!!.analyzeTextOnly(modelFile, spec, ocrText)
+        } else {
+            aiEngine.analyzeTextOnly(modelFile, spec, accelerator, ocrText)
+        }
         val firstPass = ReceiptJsonParser.parse(
             jsonText = textJson,
             rawOcrText = ocrText,
@@ -330,19 +360,26 @@ class ReceiptAnalysisCoordinator(
         }
 
         val multiPrompt = ReceiptPrompts.buildMultiTicketEnrichPrompt(sparsePerTicket)
+        val useLlamaCpp = spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null
         return try {
-            val res = aiEngine.enrichMultiTicketBatch(modelFile, spec, accelerator, multiPrompt)
+            val res = if (useLlamaCpp) {
+                llamaEngine!!.enrichMultiTicketBatch(modelFile, spec, multiPrompt)
+            } else {
+                aiEngine.enrichMultiTicketBatch(modelFile, spec, accelerator, multiPrompt)
+            }
             val tokSec = res.decodeTokPerSec
+            val kvTag = if (res.kvReused) " · 0-Prefill" else ""
             lastRunEngineLabel = if (tokSec > 0.5) {
                 String.format(
                     java.util.Locale.forLanguageTag("es-ES"),
-                    "%s · Lote %d× (%.1f tok/s)",
+                    "%s%s · Lote %d× (%.1f tok/s)",
                     res.backendLabel,
+                    kvTag,
                     receipts.size,
                     tokSec
                 )
             } else {
-                "${res.backendLabel} · Lote ${receipts.size}×"
+                "${res.backendLabel}$kvTag · Lote ${receipts.size}×"
             }
             ReceiptJsonParser.applyMultiTicketEnrichmentJson(
                 baseReceipts = receipts,

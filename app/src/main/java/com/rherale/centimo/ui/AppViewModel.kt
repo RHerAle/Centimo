@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.rherale.centimo.ai.BenchmarkUiState
 import com.rherale.centimo.ai.DeviceAiBenchmark
 import com.rherale.centimo.ai.LiteRtLmReceiptEngine
+import com.rherale.centimo.ai.LlamaCppReceiptEngine
 import com.rherale.centimo.ai.MlKitOcrEngine
 import com.rherale.centimo.ai.ModelDownloadManager
 import com.rherale.centimo.ai.NutritionInsightPrompts
@@ -28,6 +29,7 @@ import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
 import com.rherale.centimo.data.ZipBatchImporter
 import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiEngineRuntime
 import com.rherale.centimo.domain.AiDietCoachingReport
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
@@ -91,8 +93,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val ocrEngine = MlKitOcrEngine()
     private val paddleOcrEngine = PaddleOcrEngine(application)
     private val aiEngine = LiteRtLmReceiptEngine(application)
+    private val llamaEngine = LlamaCppReceiptEngine(application)
     val modelManager = ModelDownloadManager(application)
-    private val coordinator = ReceiptAnalysisCoordinator(application, ocrEngine, aiEngine, modelManager, paddleOcrEngine)
+    private val coordinator = ReceiptAnalysisCoordinator(application, ocrEngine, aiEngine, modelManager, paddleOcrEngine, llamaEngine)
     val isPaddleOcrBundled: Boolean = paddleOcrEngine.isBundledAvailable
     private val zipImporter = ZipBatchImporter(application, coordinator, repository)
     private val shareExporter = LocalShareExporter(application)
@@ -791,6 +794,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     mlKitOcr = ocrEngine,
                     paddleOcr = paddleOcrEngine,
                     aiEngine = aiEngine,
+                    llamaEngine = llamaEngine,
                     modelManager = modelManager,
                     activeModelId = s.activeModelId,
                     accelerator = s.accelerator,
@@ -1134,6 +1138,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (settings.value.activeModelId == spec.id) {
                 aiEngine.release()
+                llamaEngine.release()
             }
             modelManager.deleteModel(spec)
             refreshDownloadedModels()
@@ -1158,6 +1163,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setActiveModel(modelId: String) {
         viewModelScope.launch {
             aiEngine.release()
+            llamaEngine.release()
             settingsStore.setActiveModelId(modelId)
         }
     }
@@ -1439,14 +1445,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val topMerchants = receipts.value.map { it.merchantName }.groupingBy { it }.eachCount()
                     .entries.sortedByDescending { it.value }.take(4).map { it.key }
                 val prompt = NutritionInsightPrompts.buildBasketPrompt(report, topMerchants)
-                val raw = aiEngine.generateStructuredText(
-                    modelFile = modelFile,
-                    spec = spec,
-                    accelerator = s.accelerator,
-                    systemPrompt = NutritionInsightPrompts.SYSTEM_PROMPT,
-                    userPrompt = prompt,
-                    jsonSchema = NutritionInsightPrompts.AI_DIET_JSON_SCHEMA
-                )
+                val raw = if (spec.runtime == AiEngineRuntime.LLAMA_CPP) {
+                    llamaEngine.generateStructuredText(
+                        modelFile = modelFile,
+                        spec = spec,
+                        systemInstruction = NutritionInsightPrompts.SYSTEM_PROMPT,
+                        userPrompt = prompt
+                    )
+                } else {
+                    aiEngine.generateStructuredText(
+                        modelFile = modelFile,
+                        spec = spec,
+                        accelerator = s.accelerator,
+                        systemPrompt = NutritionInsightPrompts.SYSTEM_PROMPT,
+                        userPrompt = prompt,
+                        jsonSchema = NutritionInsightPrompts.AI_DIET_JSON_SCHEMA
+                    )
+                }
                 val parsed = NutritionInsightPrompts.parseCoachingJson(raw, "${spec.displayName} (local)")
                 if (parsed != null) {
                     val periodKey = "${report.window.key}|${s.excludeSharedReceiptsInDiet}"
@@ -1938,6 +1953,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         viewModelScope.launch {
             aiEngine.release()
+            llamaEngine.release()
             paddleOcrEngine.release()
         }
     }

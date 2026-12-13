@@ -796,6 +796,12 @@ fun SettingsAiDriveScreen(
                                     "• Índice CPU inferencia: ${report.cpuScore} / 1000",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
+                                if (report.nativeCpuFeatures.isNotBlank()) {
+                                    Text(
+                                        "• Motor nativo C++: ${report.nativeCpuFeatures}",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
                                 if (report.thermalStart.isNotBlank()) {
                                     val thermalLine = if (report.thermalEnd.isNotBlank() && report.thermalEnd != report.thermalStart) {
                                         "• Estado térmico: ${report.thermalStart} → ${report.thermalEnd}"
@@ -815,23 +821,30 @@ fun SettingsAiDriveScreen(
                                     if (report.backendResults.isNotEmpty()) {
                                         report.backendResults.forEach { b ->
                                             val line = if (b.isSuccess) {
+                                                val extras = buildList {
+                                                    if (b.kvReused) add("0-Prefill")
+                                                    if (b.specAccepted > 0) add("+${b.specAccepted} spec")
+                                                }.joinToString(" · ")
+                                                val extraSuffix = if (extras.isNotBlank()) " · $extras" else ""
                                                 if (b.decodeTokPerSec > 0.5) {
                                                     String.format(
                                                         Locale.forLanguageTag("es-ES"),
-                                                        "   ▸ %s: %.1f s · Decode %.1f tok/s · Prefill %.1f tok/s · TTFT %.2f s",
+                                                        "   ▸ %s: %.1f s · Decode %.1f tok/s · Prefill %.1f tok/s · TTFT %.2f s%s",
                                                         b.backendLabel,
                                                         b.wallMs / 1000.0,
                                                         b.decodeTokPerSec,
                                                         b.prefillTokPerSec,
-                                                        b.ttftSec
+                                                        b.ttftSec,
+                                                        extraSuffix
                                                     )
                                                 } else {
                                                     String.format(
                                                         Locale.forLanguageTag("es-ES"),
-                                                        "   ▸ %s: %.1f s (%d tok salida)",
+                                                        "   ▸ %s: %.1f s (%d tok salida)%s",
                                                         b.backendLabel,
                                                         b.wallMs / 1000.0,
-                                                        b.decodeTokens
+                                                        b.decodeTokens,
+                                                        extraSuffix
                                                     )
                                                 }
                                             } else {
@@ -994,7 +1007,7 @@ fun SettingsAiDriveScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Modelos Hugging Face (LiteRT-LM)", style = MaterialTheme.typography.titleMedium)
+                Text("Modelos Hugging Face (LiteRT-LM & GGUF)", style = MaterialTheme.typography.titleMedium)
             }
         }
 
@@ -1265,7 +1278,7 @@ private fun ModelSpecCard(
                         String.format(Locale.forLanguageTag("es-ES"), " · ~%.0f s/ticket IA", it)
                     } ?: ""
                     Text(
-                        "${spec.badge} · ${spec.sizeGbLabel} · ~${spec.ramEstimateGb} GB RAM$estLabel",
+                        "${spec.runtime.label} · ${spec.badge} · ${spec.sizeGbLabel} · ~${spec.ramEstimateGb} GB RAM$estLabel",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

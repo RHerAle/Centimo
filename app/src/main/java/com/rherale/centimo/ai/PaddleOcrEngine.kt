@@ -129,7 +129,12 @@ class PaddleOcrEngine(private val context: Context) {
         val xnnOk = runCatching {
             opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
         }.isSuccess
-        activeExecutionProvider = if (xnnOk) "XNNPACK ARM64 (${threads}h)" else "CPU (${threads}h)"
+        val nativeTag = if (PaddleOcrNative.isAvailable) " + C++ NEON" else ""
+        activeExecutionProvider = if (xnnOk) {
+            "XNNPACK ARM64 (${threads}h)$nativeTag"
+        } else {
+            "CPU (${threads}h)$nativeTag"
+        }
         detSession = env.createSession(detFile.absolutePath, opts)
         recSession = env.createSession(recFile.absolutePath, opts)
     }
@@ -164,15 +169,30 @@ class PaddleOcrEngine(private val context: Context) {
 
         val planeSize = detW * detH
         val floatData = FloatArray(3 * planeSize)
-        for (i in 0 until planeSize) {
-            val px = pixels[i]
-            val r = ((px ushr 16) and 0xFF) / 255f
-            val g = ((px ushr 8) and 0xFF) / 255f
-            val b = (px and 0xFF) / 255f
-            // PaddleOCR DBNet normalization (BGR order)
-            floatData[i] = (b - 0.485f) / 0.229f
-            floatData[planeSize + i] = (g - 0.456f) / 0.224f
-            floatData[2 * planeSize + i] = (r - 0.406f) / 0.225f
+        if (PaddleOcrNative.isAvailable) {
+            PaddleOcrNative.nativePixelsToBgrNchw(
+                pixels = pixels,
+                width = detW,
+                height = detH,
+                meanB = 0.485f,
+                meanG = 0.456f,
+                meanR = 0.406f,
+                invStdB = 1f / 0.229f,
+                invStdG = 1f / 0.224f,
+                invStdR = 1f / 0.225f,
+                outTensor = floatData
+            )
+        } else {
+            for (i in 0 until planeSize) {
+                val px = pixels[i]
+                val r = ((px ushr 16) and 0xFF) / 255f
+                val g = ((px ushr 8) and 0xFF) / 255f
+                val b = (px and 0xFF) / 255f
+                // PaddleOCR DBNet normalization (BGR order)
+                floatData[i] = (b - 0.485f) / 0.229f
+                floatData[planeSize + i] = (g - 0.456f) / 0.224f
+                floatData[2 * planeSize + i] = (r - 0.406f) / 0.225f
+            }
         }
 
         val inputName = session.inputNames.first()
@@ -420,6 +440,40 @@ class PaddleOcrEngine(private val context: Context) {
             unclipRatio: Float = DET_UNCLIP_RATIO
         ): List<DetectedBox> {
             if (mapW <= 0 || mapH <= 0 || probMap.size < mapW * mapH) return emptyList()
+            if (PaddleOcrNative.isAvailable) {
+                val raw = runCatching {
+                    PaddleOcrNative.nativeExtractDbBoxes(
+                        probMap = probMap,
+                        mapW = mapW,
+                        mapH = mapH,
+                        origW = origW,
+                        origH = origH,
+                        binThresh = binThresh,
+                        boxThresh = boxThresh,
+                        unclipRatio = unclipRatio
+                    )
+                }.getOrNull()
+                if (raw != null) {
+                    val count = raw.size / 5
+                    val boxes = ArrayList<DetectedBox>(count)
+                    var i = 0
+                    while (i + 4 < raw.size) {
+                        boxes.add(
+                            DetectedBox(
+                                left = raw[i].roundToInt(),
+                                top = raw[i + 1].roundToInt(),
+                                right = raw[i + 2].roundToInt(),
+                                bottom = raw[i + 3].roundToInt(),
+                                score = raw[i + 4]
+                            )
+                        )
+                        i += 5
+                    }
+                    return boxes
+                        .sortedWith(compareBy<DetectedBox> { it.top }.thenBy { it.left })
+                        .take(MAX_BOXES_PER_RECEIPT)
+                }
+            }
             val visited = BooleanArray(mapW * mapH)
             val queue = IntArray(mapW * mapH)
             val boxes = mutableListOf<DetectedBox>()

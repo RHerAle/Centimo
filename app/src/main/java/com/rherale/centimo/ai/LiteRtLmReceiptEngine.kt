@@ -35,7 +35,9 @@ data class LlmRunMetrics(
     val decodeTokens: Int = 0,
     val prefillTokPerSec: Double = 0.0,
     val decodeTokPerSec: Double = 0.0,
-    val wallMs: Long = 0L
+    val wallMs: Long = 0L,
+    val specAccepted: Int = 0,
+    val kvReused: Boolean = false
 )
 
 @OptIn(ExperimentalApi::class)

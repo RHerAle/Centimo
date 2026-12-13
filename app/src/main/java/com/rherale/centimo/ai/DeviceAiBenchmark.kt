@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.StatFs
 import com.rherale.centimo.domain.AcceleratorPreference
+import com.rherale.centimo.domain.AiEngineRuntime
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AnalysisMode
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,8 @@ data class BackendBenchmarkResult(
     val decodeTokens: Int = 0,
     val prefillTokPerSec: Double = 0.0,
     val decodeTokPerSec: Double = 0.0,
+    val specAccepted: Int = 0,
+    val kvReused: Boolean = false,
     val error: String? = null
 ) {
     val isSuccess: Boolean get() = error == null
@@ -71,6 +74,7 @@ data class BenchmarkReport(
     val thermalStart: String = "",
     val thermalEnd: String = "",
     val speculativeActive: Boolean = false,
+    val nativeCpuFeatures: String = "",
     val backendResults: List<BackendBenchmarkResult> = emptyList(),
     val completedAt: Long = System.currentTimeMillis()
 )
@@ -142,12 +146,14 @@ object DeviceAiBenchmark {
             else -> 2.1
         }
 
-        // Estimaciones en Modo Enriquecedor Turbo (~90 tokens de salida)
+        // Estimaciones en Modo Enriquecedor Turbo (~40–90 tokens de salida)
         val estimates = linkedMapOf(
             "gemma-4-e2b" to round1(3.2 * speedFactor),
             "qwen-3.5-4b" to round1(4.5 * speedFactor),
             "qwen-3.5-2b-vl" to round1(5.2 * speedFactor),
-            "gemma-4-e4b" to round1(6.5 * speedFactor)
+            "gemma-4-e4b" to round1(6.5 * speedFactor),
+            "qwen-3.5-4b-gguf" to round1(2.2 * speedFactor),
+            "gemma-4-e4b-gguf" to round1(3.5 * speedFactor)
         )
 
         val winningBackend = pickFastestBackend(backendResults)
@@ -254,14 +260,16 @@ object DeviceAiBenchmark {
         mlKitOcr: MlKitOcrEngine,
         paddleOcr: PaddleOcrEngine,
         aiEngine: LiteRtLmReceiptEngine,
+        llamaEngine: LlamaCppReceiptEngine? = null,
         modelManager: ModelDownloadManager,
         activeModelId: String,
         @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference,
         onStep: (String) -> Unit
     ): BenchmarkReport = withContext(Dispatchers.Default) {
-        onStep("Detectando RAM, núcleos big, GPU y estado térmico...")
+        onStep("Detectando RAM, núcleos big, GPU, KleidiAI y estado térmico...")
         val hw = inspectHardware(context)
         val thermalStart = HardwareBoostController.currentThermalStatusLabel(context)
+        val nativeFeatures = LlamaCppNative.safeCpuFeatures()
 
         val syntheticBitmap = renderSyntheticReceiptBitmap()
         var mlKitMs: Long? = null
@@ -300,9 +308,7 @@ object DeviceAiBenchmark {
 
         if (modelFile != null) {
             llmName = activeSpec.displayName
-            llmNpuStatus = aiEngine.inspectModelNpuBrand(modelFile)
-
-            val probePrompt = ReceiptPrompts.buildEnrichPrompt(
+            val probePrompt1 = ReceiptPrompts.buildEnrichPrompt(
                 merchantName = "Mercadona",
                 rawItemNames = listOf(
                     "1 FUET ESPETEC EXTRA",
@@ -312,58 +318,128 @@ object DeviceAiBenchmark {
                     "1 CH.HYDRA PANTENE"
                 )
             )
-
-            // Probamos GPU FP16 y CPU (4 núcleos big) con el mismo prompt Turbo Enricher
-            val backendsToTest = listOf(
-                AcceleratorPreference.GPU to "GPU FP16",
-                AcceleratorPreference.CPU to "CPU (${LiteRtLmReceiptEngine.optimalBigCoreThreads(hw.cpuCores)} núcleos big)"
+            val probePrompt2 = ReceiptPrompts.buildEnrichPrompt(
+                merchantName = "Consum",
+                rawItemNames = listOf(
+                    "1 FUET ESPETEC EXTRA",
+                    "1 SOLOMILLO CERDO",
+                    "1 LECHE SEMI 1L",
+                    "1 YOGUR GRIEGO NAT.",
+                    "1 DETERGENTE LIQ."
+                )
             )
 
-            for ((acc, label) in backendsToTest) {
-                onStep("Probando ${activeSpec.displayName} en $label...")
-                val t0 = System.currentTimeMillis()
-                val res = withTimeoutOrNull(45_000L) {
-                    runCatching {
-                        aiEngine.enrichItemsFast(
-                            modelFile = modelFile,
-                            spec = activeSpec,
-                            accelerator = acc,
-                            userPrompt = probePrompt
-                        )
+            if (activeSpec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null) {
+                llmNpuStatus = "KleidiAI ($nativeFeatures)"
+                val probes = listOf(
+                    Triple("Frío (carga + prefill)", probePrompt1, true),
+                    Triple("Zero-Prefill KV-Cache", probePrompt2, true)
+                )
+                for ((phaseLabel, prompt, useSpec) in probes) {
+                    onStep("Probando ${activeSpec.displayName} · $phaseLabel...")
+                    val t0 = System.currentTimeMillis()
+                    val res = withTimeoutOrNull(45_000L) {
+                        runCatching {
+                            llamaEngine.enrichItemsFast(
+                                modelFile = modelFile,
+                                spec = activeSpec,
+                                userPrompt = prompt,
+                                useSpeculativeLookup = useSpec
+                            )
+                        }
+                    }
+                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    when {
+                        res == null -> {
+                            llamaEngine.cancelActiveInference()
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = AcceleratorPreference.CPU,
+                                backendLabel = phaseLabel,
+                                wallMs = elapsed,
+                                error = "Timeout >45 s"
+                            )
+                        }
+                        res.isSuccess -> {
+                            val m = res.getOrThrow()
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = AcceleratorPreference.CPU,
+                                backendLabel = "${m.backendLabel} · $phaseLabel",
+                                wallMs = m.wallMs,
+                                initSec = m.initTimeSec,
+                                ttftSec = m.ttftSec,
+                                prefillTokens = m.prefillTokens,
+                                decodeTokens = m.decodeTokens,
+                                prefillTokPerSec = m.prefillTokPerSec,
+                                decodeTokPerSec = m.decodeTokPerSec,
+                                specAccepted = m.specAccepted,
+                                kvReused = m.kvReused
+                            )
+                        }
+                        else -> {
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = AcceleratorPreference.CPU,
+                                backendLabel = phaseLabel,
+                                wallMs = elapsed,
+                                error = res.exceptionOrNull()?.message?.take(60) ?: "Error"
+                            )
+                        }
                     }
                 }
-                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-                when {
-                    res == null -> {
-                        aiEngine.cancelActiveInference()
-                        backendResults += BackendBenchmarkResult(
-                            accelerator = acc,
-                            backendLabel = label,
-                            wallMs = elapsed,
-                            error = "Timeout >45 s"
-                        )
+            } else {
+                llmNpuStatus = aiEngine.inspectModelNpuBrand(modelFile)
+
+                // Probamos GPU FP16 y CPU (4 núcleos big) con el mismo prompt Turbo Enricher
+                val backendsToTest = listOf(
+                    AcceleratorPreference.GPU to "GPU FP16",
+                    AcceleratorPreference.CPU to "CPU (${LiteRtLmReceiptEngine.optimalBigCoreThreads(hw.cpuCores)} núcleos big)"
+                )
+
+                for ((acc, label) in backendsToTest) {
+                    onStep("Probando ${activeSpec.displayName} en $label...")
+                    val t0 = System.currentTimeMillis()
+                    val res = withTimeoutOrNull(45_000L) {
+                        runCatching {
+                            aiEngine.enrichItemsFast(
+                                modelFile = modelFile,
+                                spec = activeSpec,
+                                accelerator = acc,
+                                userPrompt = probePrompt1
+                            )
+                        }
                     }
-                    res.isSuccess -> {
-                        val m = res.getOrThrow()
-                        backendResults += BackendBenchmarkResult(
-                            accelerator = acc,
-                            backendLabel = m.backendLabel,
-                            wallMs = m.wallMs,
-                            initSec = m.initTimeSec,
-                            ttftSec = m.ttftSec,
-                            prefillTokens = m.prefillTokens,
-                            decodeTokens = m.decodeTokens,
-                            prefillTokPerSec = m.prefillTokPerSec,
-                            decodeTokPerSec = m.decodeTokPerSec
-                        )
-                    }
-                    else -> {
-                        backendResults += BackendBenchmarkResult(
-                            accelerator = acc,
-                            backendLabel = label,
-                            wallMs = elapsed,
-                            error = res.exceptionOrNull()?.message?.take(60) ?: "Error"
-                        )
+                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    when {
+                        res == null -> {
+                            aiEngine.cancelActiveInference()
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = acc,
+                                backendLabel = label,
+                                wallMs = elapsed,
+                                error = "Timeout >45 s"
+                            )
+                        }
+                        res.isSuccess -> {
+                            val m = res.getOrThrow()
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = acc,
+                                backendLabel = m.backendLabel,
+                                wallMs = m.wallMs,
+                                initSec = m.initTimeSec,
+                                ttftSec = m.ttftSec,
+                                prefillTokens = m.prefillTokens,
+                                decodeTokens = m.decodeTokens,
+                                prefillTokPerSec = m.prefillTokPerSec,
+                                decodeTokPerSec = m.decodeTokPerSec
+                            )
+                        }
+                        else -> {
+                            backendResults += BackendBenchmarkResult(
+                                accelerator = acc,
+                                backendLabel = label,
+                                wallMs = elapsed,
+                                error = res.exceptionOrNull()?.message?.take(60) ?: "Error"
+                            )
+                        }
                     }
                 }
             }
@@ -395,7 +471,12 @@ object DeviceAiBenchmark {
             activeLlmError = if (winner == null) backendResults.firstOrNull()?.error else null,
             thermalStart = thermalStart,
             thermalEnd = thermalEnd,
-            speculativeActive = aiEngine.isSpeculativeActive,
+            speculativeActive = if (activeSpec.runtime == AiEngineRuntime.LLAMA_CPP) {
+                backendResults.any { it.specAccepted > 0 }
+            } else {
+                aiEngine.isSpeculativeActive
+            },
+            nativeCpuFeatures = nativeFeatures,
             backendResults = backendResults
         )
     }

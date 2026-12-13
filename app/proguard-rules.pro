@@ -1,4 +1,6 @@
-# Keep LiteRT-LM, LiteRT & ML Kit JNI bindings
+# Keep LiteRT-LM, LiteRT, ML Kit & Centimo native JNI bindings
+-keep class com.rherale.centimo.ai.LlamaCppNative { *; }
+-keep class com.rherale.centimo.ai.PaddleOcrNative { *; }
 -keep class com.google.ai.edge.litertlm.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
 -keep class com.google.mlkit.** { *; }

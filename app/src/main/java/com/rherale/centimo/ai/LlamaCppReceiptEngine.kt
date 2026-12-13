@@ -1,0 +1,209 @@
+package com.rherale.centimo.ai
+
+import android.content.Context
+import com.rherale.centimo.domain.AiModelSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Motor nativo de inferencia C++ basado en llama.cpp + ARM KleidiAI (i8mm/dotprod) con:
+ * - Zero-Prefill KV-Cache / Recurrent-State Prefix Retention del system prompt entre tickets.
+ * - Prompt-Lookup Self-Speculative Decoding (verificación greedy exacta = 0 % pérdida de precisión).
+ * - Cancelación atómica instantánea en C++ y boost ADPF de hilos big-core.
+ */
+class LlamaCppReceiptEngine(private val context: Context) {
+
+    private val mutex = Mutex()
+
+    @Volatile
+    private var handlePtr: Long = 0L
+
+    private var loadedModelPath: String? = null
+    private var lastLoadTimeSec: Double = 0.0
+
+    var activeBackendLabel: String = "llama.cpp KleidiAI (en espera)"
+        private set
+    var lastError: String? = null
+        private set
+    var lastMetrics: LlmRunMetrics? = null
+        private set
+
+    fun cpuFeaturesLabel(): String = LlamaCppNative.safeCpuFeatures()
+
+    fun cancelActiveInference() {
+        val ptr = handlePtr
+        if (ptr != 0L && LlamaCppNative.isAvailable) {
+            runCatching { LlamaCppNative.nativeCancel(ptr) }
+        }
+    }
+
+    suspend fun analyzeTextOnly(
+        modelFile: File,
+        spec: AiModelSpec,
+        rawOcrText: String
+    ): String = runInternal(
+        modelFile = modelFile,
+        spec = spec,
+        systemPrompt = ReceiptPrompts.SYSTEM_PROMPT,
+        userPrompt = ReceiptPrompts.buildUserPrompt(rawOcrText, withVision = false),
+        maxTokens = 1536,
+        useSpeculativeLookup = true
+    ).text
+
+    suspend fun enrichItemsFast(
+        modelFile: File,
+        spec: AiModelSpec,
+        userPrompt: String,
+        useSpeculativeLookup: Boolean = true
+    ): LlmRunMetrics = runInternal(
+        modelFile = modelFile,
+        spec = spec,
+        systemPrompt = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
+        userPrompt = userPrompt,
+        maxTokens = 448,
+        useSpeculativeLookup = useSpeculativeLookup
+    )
+
+    suspend fun enrichMultiTicketBatch(
+        modelFile: File,
+        spec: AiModelSpec,
+        userPrompt: String
+    ): LlmRunMetrics = runInternal(
+        modelFile = modelFile,
+        spec = spec,
+        systemPrompt = ReceiptPrompts.MULTI_ENRICH_SYSTEM_PROMPT,
+        userPrompt = userPrompt,
+        maxTokens = 768,
+        useSpeculativeLookup = true
+    )
+
+    suspend fun generateStructuredText(
+        modelFile: File,
+        spec: AiModelSpec,
+        systemInstruction: String,
+        userPrompt: String
+    ): String = runInternal(
+        modelFile = modelFile,
+        spec = spec,
+        systemPrompt = systemInstruction,
+        userPrompt = userPrompt,
+        maxTokens = 1024,
+        useSpeculativeLookup = true
+    ).text
+
+    private suspend fun runInternal(
+        modelFile: File,
+        spec: AiModelSpec,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        useSpeculativeLookup: Boolean
+    ): LlmRunMetrics = withContext(Dispatchers.Default) {
+        if (!LlamaCppNative.isAvailable) {
+            val msg = "Motor nativo llama.cpp no disponible en esta arquitectura"
+            lastError = msg
+            throw IllegalStateException(msg)
+        }
+        mutex.withLock {
+            HardwareBoostController.withHighPerformanceBoost(context) {
+                val ptr = ensureLoadedLocked(modelFile, spec)
+                val rawJson = LlamaCppNative.nativeGenerate(
+                    handlePtr = ptr,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    maxTokens = maxTokens,
+                    useSpeculativeLookup = useSpeculativeLookup
+                )
+                val parsed = parseNativeResultJson(
+                    rawJson = rawJson,
+                    backendLabel = activeBackendLabel,
+                    initTimeSec = lastLoadTimeSec
+                )
+                lastLoadTimeSec = 0.0
+                lastMetrics = parsed
+                lastError = null
+                parsed
+            }
+        }
+    }
+
+    private fun ensureLoadedLocked(modelFile: File, spec: AiModelSpec): Long {
+        val path = modelFile.absolutePath
+        if (handlePtr != 0L && loadedModelPath == path) {
+            return handlePtr
+        }
+        releaseLocked()
+
+        val threads = LiteRtLmReceiptEngine.optimalBigCoreThreads(Runtime.getRuntime().availableProcessors())
+        val t0 = System.nanoTime()
+        val ptr = LlamaCppNative.nativeLoadModel(
+            modelPath = path,
+            nCtx = 3072,
+            nThreads = threads
+        )
+        if (ptr == 0L) {
+            val msg = "No se pudo cargar modelo GGUF (${spec.displayName})"
+            lastError = msg
+            throw IllegalStateException(msg)
+        }
+        lastLoadTimeSec = (System.nanoTime() - t0) / 1_000_000_000.0
+        handlePtr = ptr
+        loadedModelPath = path
+        val feat = LlamaCppNative.safeCpuFeatures()
+        val tag = when {
+            feat.contains("I8MM") && feat.contains("KleidiAI") -> "KleidiAI i8mm"
+            feat.contains("KleidiAI") -> "KleidiAI"
+            else -> "ARM64"
+        }
+        activeBackendLabel = "llama.cpp $tag (${threads}h)"
+        lastError = null
+        return ptr
+    }
+
+    suspend fun release() = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            releaseLocked()
+        }
+    }
+
+    private fun releaseLocked() {
+        val ptr = handlePtr
+        if (ptr != 0L && LlamaCppNative.isAvailable) {
+            runCatching { LlamaCppNative.nativeFree(ptr) }
+        }
+        handlePtr = 0L
+        loadedModelPath = null
+        activeBackendLabel = "llama.cpp KleidiAI (en espera)"
+    }
+
+    companion object {
+        fun parseNativeResultJson(
+            rawJson: String,
+            backendLabel: String,
+            initTimeSec: Double = 0.0
+        ): LlmRunMetrics {
+            val obj = JSONObject(rawJson)
+            val err = obj.optString("error", "")
+            if (err.isNotBlank()) {
+                throw IllegalStateException(err)
+            }
+            return LlmRunMetrics(
+                text = obj.optString("text", "").trim(),
+                backendLabel = backendLabel,
+                initTimeSec = initTimeSec,
+                ttftSec = obj.optDouble("ttftSec", 0.0),
+                prefillTokens = obj.optInt("prefillTokens", 0),
+                decodeTokens = obj.optInt("decodeTokens", 0),
+                prefillTokPerSec = obj.optDouble("prefillTokPerSec", 0.0),
+                decodeTokPerSec = obj.optDouble("decodeTokPerSec", 0.0),
+                wallMs = obj.optLong("wallMs", 1L).coerceAtLeast(1L),
+                specAccepted = obj.optInt("specAccepted", 0),
+                kvReused = obj.optBoolean("kvReused", false)
+            )
+        }
+    }
+}

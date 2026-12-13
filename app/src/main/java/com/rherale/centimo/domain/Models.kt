@@ -189,6 +189,11 @@ enum class AcceleratorPreference(val displayName: String) {
     CPU("CPU (4 núcleos big XNNPACK)")
 }
 
+enum class AiEngineRuntime(val label: String) {
+    LITERT_LM("LiteRT-LM"),
+    LLAMA_CPP("llama.cpp KleidiAI")
+}
+
 data class AiModelSpec(
     val id: String,
     val displayName: String,
@@ -199,7 +204,8 @@ data class AiModelSpec(
     val expectedSizeBytes: Long,
     val ramEstimateGb: Float,
     val supportsVision: Boolean,
-    val isRecommended: Boolean = false
+    val isRecommended: Boolean = false,
+    val runtime: AiEngineRuntime = AiEngineRuntime.LITERT_LM
 ) {
     val sizeGbLabel: String
         get() = String.format(java.util.Locale.US, "%.2f GB", expectedSizeBytes / 1_000_000_000.0)
@@ -251,6 +257,30 @@ object AiModelCatalog {
             expectedSizeBytes = 3_152_429_056L,
             ramEstimateGb = 3.2f,
             supportsVision = true
+        ),
+        AiModelSpec(
+            id = "qwen-3.5-4b-gguf",
+            displayName = "Qwen 3.5 4B (GGUF · KleidiAI)",
+            badge = "Motor C++ Nativo · Turbo",
+            description = "Formato GGUF Q4_0 optimizado para ARM KleidiAI i8mm + Zero-Prefill KV-Cache nativo en llama.cpp. Sin pérdida de precisión y ultra ágil en CPU ARM64.",
+            fileName = "Qwen3.5-4B-Q4_0.gguf",
+            downloadUrl = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_0.gguf",
+            expectedSizeBytes = 2_583_221_408L,
+            ramEstimateGb = 3.1f,
+            supportsVision = false,
+            runtime = AiEngineRuntime.LLAMA_CPP
+        ),
+        AiModelSpec(
+            id = "gemma-4-e4b-gguf",
+            displayName = "Gemma 4 E4B (GGUF · KleidiAI)",
+            badge = "Motor C++ Nativo · Speculative",
+            description = "Gemma 4 E4B en formato GGUF Q4_0 para llama.cpp + ARM KleidiAI i8mm + Zero-Prefill KV-Cache + Prompt-Lookup Speculative Decoding exacto.",
+            fileName = "gemma-4-E4B-it-Q4_0.gguf",
+            downloadUrl = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf",
+            expectedSizeBytes = 4_836_002_944L,
+            ramEstimateGb = 4.9f,
+            supportsVision = false,
+            runtime = AiEngineRuntime.LLAMA_CPP
         )
     )
 

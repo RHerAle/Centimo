@@ -71,11 +71,9 @@ REGLAS:
 """.trimIndent()
 
     val ENRICH_SYSTEM_PROMPT = """
-Eres un normalizador de tickets de compra en España.
-Recibirás una lista numerada de líneas ya extraídas (indice:texto).
-Devuelve EXCLUSIVAMENTE un array JSON compacto en UNA línea con formato [[indice,"Nombre limpio en español","CATEGORIA"],...] para cada producto. Sin markdown ni texto extra.
-Si una línea es claramente un pie de pago (TARJETA BANCARIA, EFECTIVO, TOTAL, CAMBIO) usa categoría "DESCARTAR".
-CATEGORIAS válidas: FRUTAS_VERDURAS, CARNICERIA_PESCADERIA, LACTEOS_HUEVOS, PANADERIA_BOLLERIA, DESPENSA_PASTA, PLATOS_PREPARADOS, BEBIDAS, SNACKS_DULCES, HIGIENE_PERSONAL, LIMPIEZA_HOGAR, BAZAR_ROPA_OTROS, RESTAURACION_BARES, FARMACIA_SALUD, COMBUSTIBLE_TRANSPORTE, DESCUENTOS_PROMOS.
+Normaliza tickets de España. Devuelve SOLO JSON compacto en UNA línea: [[i,"Nombre limpio",c],...] sin texto ni markdown.
+c es el nº de categoría (o -1 si es pie de pago como TARJETA/TOTAL):
+0=Fruta/Verdura 1=Carne/Pescado/Embutido 2=Lácteos/Huevos 3=Pan/Bollería 4=Despensa/Pasta/Aceite 5=Preparados/Pizza/Congelados 6=Bebidas 7=Snacks/Dulces 8=Higiene 9=Limpieza/Hogar 10=Bazar/Ropa 11=Bar/Restaurante 12=Farmacia 13=Gasolina 14=Descuento
 """.trimIndent()
 
     fun buildEnrichPrompt(merchantName: String, rawItemNames: List<String>): String = buildString {

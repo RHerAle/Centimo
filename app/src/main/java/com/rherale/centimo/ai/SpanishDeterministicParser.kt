@@ -730,7 +730,8 @@ object SpanishDeterministicParser {
 
             // Bebidas
             anyIn(haystack, "AGUA", "CERVEZA", "AMSTEL", "MAHOU", "ESTRELLA", "VINO", "REFRESCO",
-                "COCA", "FANTA", "ZUMO", "CAFE", "LECHE VEGETAL", "BEBIDA", "TE ", "INFUSION") ->
+                "COCA", "FANTA", "ZUMO", "CAFE", "LECHE VEGETAL", "BEBIDA",
+                "TE VERDE", "TE NEGRO", "TE ROJO", "TE MATCHA", "TE HELADO", "NESTEA", "FUZE TEA", "INFUSION") ->
                 ExpenseCategory.BEBIDAS to if ("CERVEZA" in haystack || "VINO" in haystack) "Cerveza y vino" else "Agua y bebidas"
 
             // Carnicería, Charcutería y Pescadería

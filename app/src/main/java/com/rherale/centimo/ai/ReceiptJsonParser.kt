@@ -160,17 +160,18 @@ object ReceiptJsonParser {
                 is JSONArray -> {
                     val idx = entry.optInt(0, -1)
                     val cleanName = entry.optString(1, "").trim()
-                    val catKey = entry.optString(2, "").trim()
+                    val catToken = parseCategoryToken(entry.opt(2))
                     if (idx in baseReceipt.items.indices) {
-                        updatesByIdx[idx] = cleanName to catKey
+                        updatesByIdx[idx] = cleanName to catToken
                     }
                 }
                 is JSONObject -> {
                     val idx = if (entry.has("i")) entry.optInt("i", -1) else entry.optInt("index", -1)
                     val cleanName = entry.optString("n", entry.optString("normalizedName", "")).trim()
-                    val catKey = entry.optString("c", entry.optString("category", "")).trim()
+                    val catRaw = if (entry.has("c")) entry.opt("c") else entry.opt("category")
+                    val catToken = parseCategoryToken(catRaw)
                     if (idx in baseReceipt.items.indices) {
-                        updatesByIdx[idx] = cleanName to catKey
+                        updatesByIdx[idx] = cleanName to catToken
                     }
                 }
             }
@@ -227,6 +228,24 @@ object ReceiptJsonParser {
             discrepancyAmount = discrepancy,
             needsReview = needsReview
         )
+    }
+
+    private fun parseCategoryToken(raw: Any?): String {
+        if (raw == null || raw == JSONObject.NULL) return ""
+        val asInt = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+        if (asInt != null) {
+            if (asInt < 0) return "DESCARTAR"
+            return ExpenseCategory.entries.getOrNull(asInt)?.name ?: ""
+        }
+        val str = raw.toString().trim()
+        if (str.equals("X", ignoreCase = true) || str.equals("DESCARTAR", ignoreCase = true)) {
+            return "DESCARTAR"
+        }
+        return str
     }
 
     private fun extractEnrichmentArray(raw: String): JSONArray {

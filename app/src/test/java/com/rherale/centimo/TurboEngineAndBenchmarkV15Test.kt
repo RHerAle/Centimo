@@ -80,6 +80,54 @@ class TurboEngineAndBenchmarkV15Test {
         assertEquals(2, recovered.items.size)
         assertEquals("Pluma ibérica", recovered.items[0].normalizedName)
         assertEquals(4.35, recovered.items[1].totalPrice, 0.001)
+
+        // Formato v1.5.1 ultracompacto con códigos de categoría numéricos (0..14, -1 = descartar)
+        val numericCompact = """[[0,"Pluma ibérica de cerdo",1],[1,"Aceite de oliva virgen extra 1L",4],[2,"",-1]]"""
+        val fromNumeric = ReceiptJsonParser.applyEnrichmentJson(base, numericCompact, "gemma-4-e4b-turbo-texto")
+        assertEquals(2, fromNumeric.items.size)
+        assertEquals(ExpenseCategory.CARNICERIA_PESCADERIA, fromNumeric.items[0].category)
+        assertEquals(ExpenseCategory.DESPENSA_PASTA, fromNumeric.items[1].category)
+    }
+
+    @Test
+    fun `benchmark recommender picks CPU on Dimensity 9200+ when CPU decode beats GPU even at cpuScore 408`() {
+        val xiaomi13TPro = DeviceHardwareProfile(
+            deviceModel = "Xiaomi 23078PND5G",
+            socModel = "MT6985",
+            totalRamGb = 16.0,
+            availRamGb = 9.2,
+            cpuCores = 8,
+            freeStorageGb = 700.0,
+            hasVulkanGpu = true,
+            primaryAbi = "arm64-v8a"
+        )
+        val realMeasured = listOf(
+            BackendBenchmarkResult(
+                accelerator = AcceleratorPreference.GPU,
+                backendLabel = "GPU FP16 · Texto",
+                wallMs = 14_500L,
+                ttftSec = 2.76,
+                prefillTokPerSec = 113.1,
+                decodeTokPerSec = 7.7
+            ),
+            BackendBenchmarkResult(
+                accelerator = AcceleratorPreference.CPU,
+                backendLabel = "CPU FP16 (4h) · Texto",
+                wallMs = 11_800L,
+                ttftSec = 4.10,
+                prefillTokPerSec = 74.0,
+                decodeTokPerSec = 11.8
+            )
+        )
+        val rec = DeviceAiBenchmark.recommendModel(
+            hardware = xiaomi13TPro,
+            cpuScore = 408,
+            measuredLlmMs = 11_800L,
+            measuredLlmModelId = "gemma-4-e4b",
+            backendResults = realMeasured
+        )
+        assertEquals("gemma-4-e4b", rec.recommendedModelId)
+        assertEquals(AcceleratorPreference.CPU, rec.suggestedAccelerator)
     }
 
     @Test

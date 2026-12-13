@@ -149,8 +149,9 @@ object DeviceAiBenchmark {
 
         val winningBackend = pickFastestBackend(backendResults)
         if (winningBackend != null && measuredLlmModelId != null) {
+            // En Modo Enriquecedor v1.5.1 con IDs numéricos (~55 tokens de salida)
             val estTurboSec = if (winningBackend.decodeTokPerSec > 1.0) {
-                round1(winningBackend.ttftSec + 95.0 / winningBackend.decodeTokPerSec)
+                round1(winningBackend.ttftSec + 55.0 / winningBackend.decodeTokPerSec)
             } else {
                 round1(winningBackend.wallMs / 1000.0)
             }
@@ -181,11 +182,14 @@ object DeviceAiBenchmark {
         }
 
         val effectiveMeasuredMs = winningBackend?.wallMs ?: measuredLlmMs
+        val realDecodeFast = (winningBackend?.decodeTokPerSec ?: 0.0) >= 8.0
         val e4bTooSlow = measuredLlmModelId == "gemma-4-e4b" &&
+            !realDecodeFast &&
             ((effectiveMeasuredMs ?: 0L) > 35_000L || (winningBackend != null && winningBackend.decodeTokPerSec in 0.1..5.0))
 
         return when {
-            hardware.totalRamGb >= 11.0 && hardware.freeStorageGb >= 4.5 && !e4bTooSlow && (cpuScore == null || cpuScore >= 420) -> {
+            hardware.totalRamGb >= 11.0 && hardware.freeStorageGb >= 4.5 && !e4bTooSlow &&
+                (realDecodeFast || cpuScore == null || cpuScore >= 320) -> {
                 val winNote = winningBackend?.let {
                     if (it.decodeTokPerSec > 0.5) {
                         " Backend ganador en tu móvil: ${it.backendLabel} (${round1(it.decodeTokPerSec)} tok/s)."

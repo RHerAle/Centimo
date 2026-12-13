@@ -786,8 +786,9 @@ fun SettingsAiDriveScreen(
                                     )
                                 }
                                 report.paddleOcrMs?.let { ms ->
+                                    val epNote = report.paddleExecutionProvider.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                                     Text(
-                                        "• Capa 2 (PaddleOCR v5 ONNX): $ms ms (${report.paddleCharsRead} caract.)",
+                                        "• Capa 2 (PaddleOCR v5$epNote): $ms ms (${report.paddleCharsRead} caract.)",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
@@ -796,20 +797,52 @@ fun SettingsAiDriveScreen(
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 report.activeLlmModelName?.let { name ->
-                                    val llmSummary = when {
-                                        report.activeLlmError != null -> "falló (${report.activeLlmError})"
-                                        report.activeLlmMs != null -> String.format(
-                                            Locale.forLanguageTag("es-ES"),
-                                            "%.1f s (%s)",
-                                            report.activeLlmMs / 1000.0,
-                                            report.activeLlmBackend ?: "local"
-                                        )
-                                        else -> "sin medir"
-                                    }
+                                    val npuTag = report.activeLlmNpuStatus?.let { " · NPU: $it" } ?: ""
                                     Text(
-                                        "• IA activa ($name): $llmSummary",
-                                        style = MaterialTheme.typography.bodyMedium
+                                        "• IA activa: $name$npuTag",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                    if (report.backendResults.isNotEmpty()) {
+                                        report.backendResults.forEach { b ->
+                                            val line = if (b.isSuccess) {
+                                                if (b.decodeTokPerSec > 0.5) {
+                                                    String.format(
+                                                        Locale.forLanguageTag("es-ES"),
+                                                        "   ▸ %s: %.1f s · Decode %.1f tok/s · Prefill %.1f tok/s · TTFT %.2f s",
+                                                        b.backendLabel,
+                                                        b.wallMs / 1000.0,
+                                                        b.decodeTokPerSec,
+                                                        b.prefillTokPerSec,
+                                                        b.ttftSec
+                                                    )
+                                                } else {
+                                                    String.format(
+                                                        Locale.forLanguageTag("es-ES"),
+                                                        "   ▸ %s: %.1f s (%d tok salida)",
+                                                        b.backendLabel,
+                                                        b.wallMs / 1000.0,
+                                                        b.decodeTokens
+                                                    )
+                                                }
+                                            } else {
+                                                "   ▸ ${b.backendLabel}: falló (${b.error})"
+                                            }
+                                            Text(line, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    } else {
+                                        val llmSummary = when {
+                                            report.activeLlmError != null -> "falló (${report.activeLlmError})"
+                                            report.activeLlmMs != null -> String.format(
+                                                Locale.forLanguageTag("es-ES"),
+                                                "%.1f s (%s)",
+                                                report.activeLlmMs / 1000.0,
+                                                report.activeLlmBackend ?: "local"
+                                            )
+                                            else -> "sin medir"
+                                        }
+                                        Text("   ▸ $llmSummary", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }

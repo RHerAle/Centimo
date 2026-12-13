@@ -70,6 +70,21 @@ REGLAS:
 }
 """.trimIndent()
 
+    val ENRICH_SYSTEM_PROMPT = """
+Eres un normalizador de tickets de compra en España.
+Recibirás una lista numerada de líneas ya extraídas (indice:texto).
+Devuelve EXCLUSIVAMENTE un array JSON compacto en UNA línea con formato [[indice,"Nombre limpio en español","CATEGORIA"],...] para cada producto. Sin markdown ni texto extra.
+Si una línea es claramente un pie de pago (TARJETA BANCARIA, EFECTIVO, TOTAL, CAMBIO) usa categoría "DESCARTAR".
+CATEGORIAS válidas: FRUTAS_VERDURAS, CARNICERIA_PESCADERIA, LACTEOS_HUEVOS, PANADERIA_BOLLERIA, DESPENSA_PASTA, PLATOS_PREPARADOS, BEBIDAS, SNACKS_DULCES, HIGIENE_PERSONAL, LIMPIEZA_HOGAR, BAZAR_ROPA_OTROS, RESTAURACION_BARES, FARMACIA_SALUD, COMBUSTIBLE_TRANSPORTE, DESCUENTOS_PROMOS.
+""".trimIndent()
+
+    fun buildEnrichPrompt(merchantName: String, rawItemNames: List<String>): String = buildString {
+        append("Comercio: ").append(merchantName).append('\n')
+        rawItemNames.forEachIndexed { idx, raw ->
+            append(idx).append(':').append(raw.trim()).append('\n')
+        }
+    }.trimEnd()
+
     fun buildUserPrompt(ocrLayoutText: String, withVision: Boolean): String {
         val modeNote = if (withVision) {
             "Se adjunta la imagen original del ticket junto con el texto OCR espacial de apoyo. Verifica cualquier cifra o abreviatura dudosa directamente en la imagen."

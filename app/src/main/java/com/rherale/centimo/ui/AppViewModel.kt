@@ -221,6 +221,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelBatchImport() {
+        coordinator.cancelActiveAiInference()
         batchJob?.cancel()
         batchJob = null
         _batchProgress.value = BatchProgress()

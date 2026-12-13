@@ -141,6 +141,121 @@ object ReceiptJsonParser {
         )
     }
 
+    /**
+     * Aplica la salida ultracompacta del Modo Enriquecedor Turbo (`[[idx,"Nombre","CAT"],...]`)
+     * sobre una factura ya cuadrada por OCR, preservando precios y cantidades exactas y
+     * aplicando prioridad a «Mi diccionario personal».
+     */
+    fun applyEnrichmentJson(
+        baseReceipt: Receipt,
+        jsonText: String,
+        analysisEngine: String,
+        categoryRules: List<CategoryRule> = emptyList()
+    ): Receipt {
+        val arr = extractEnrichmentArray(jsonText)
+        val updatesByIdx = mutableMapOf<Int, Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val entry = arr.opt(i) ?: continue
+            when (entry) {
+                is JSONArray -> {
+                    val idx = entry.optInt(0, -1)
+                    val cleanName = entry.optString(1, "").trim()
+                    val catKey = entry.optString(2, "").trim()
+                    if (idx in baseReceipt.items.indices) {
+                        updatesByIdx[idx] = cleanName to catKey
+                    }
+                }
+                is JSONObject -> {
+                    val idx = if (entry.has("i")) entry.optInt("i", -1) else entry.optInt("index", -1)
+                    val cleanName = entry.optString("n", entry.optString("normalizedName", "")).trim()
+                    val catKey = entry.optString("c", entry.optString("category", "")).trim()
+                    if (idx in baseReceipt.items.indices) {
+                        updatesByIdx[idx] = cleanName to catKey
+                    }
+                }
+            }
+        }
+        if (updatesByIdx.isEmpty()) {
+            throw IllegalArgumentException("Respuesta de enriquecimiento sin artículos válidos")
+        }
+
+        val updatedItems = mutableListOf<ReceiptItem>()
+        baseReceipt.items.forEachIndexed { idx, item ->
+            val upd = updatesByIdx[idx]
+            if (upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)) {
+                return@forEachIndexed
+            }
+            val llmName = upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+            val matchedRule = SpanishDeterministicParser.findMatchingRule(item.rawName, llmName, categoryRules)
+            val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: llmName
+
+            val llmCategory = upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) }
+                ?: item.category
+            val dictFallback = if (matchedRule == null &&
+                (llmCategory == ExpenseCategory.DESPENSA_PASTA || llmCategory == ExpenseCategory.BAZAR_ROPA_OTROS)
+            ) {
+                SpanishDeterministicParser.categorizeProduct(
+                    item.rawName,
+                    finalName,
+                    item.totalPrice,
+                    emptyList(),
+                    baseReceipt.receiptType
+                ).takeIf { it.second != "General" }
+            } else {
+                null
+            }
+
+            val finalCategory = matchedRule?.category ?: dictFallback?.first ?: llmCategory
+            val finalSubcategory = matchedRule?.subcategory ?: dictFallback?.second ?: finalCategory.defaultSubcategory
+
+            updatedItems.add(
+                item.copy(
+                    normalizedName = finalName,
+                    category = finalCategory,
+                    subcategory = finalSubcategory,
+                    unitPrice = SpanishDeterministicParser.sanitizeUnitPrice(item.quantity, item.unitPrice, item.totalPrice)
+                )
+            )
+        }
+
+        val itemsSum = updatedItems.sumOf { it.totalPrice }
+        val discrepancy = round2(baseReceipt.total - itemsSum)
+        val needsReview = abs(discrepancy) > 0.03 || updatedItems.isEmpty() || baseReceipt.total <= 0.0
+        return baseReceipt.copy(
+            analysisEngine = analysisEngine,
+            items = updatedItems,
+            discrepancyAmount = discrepancy,
+            needsReview = needsReview
+        )
+    }
+
+    private fun extractEnrichmentArray(raw: String): JSONArray {
+        var text = raw.trim()
+        Regex("""```(?:json|JSON)?\s*([\s\S]*?)```""").find(text)?.let { m ->
+            text = m.groupValues[1].trim()
+        }
+        text = stripLineCommentsOutsideStrings(text)
+        text = text.replace(Regex(""",\s*([}\]])"""), "$1")
+        text = text.replace(Regex("""\]\s*\["""), "], [")
+
+        val firstBracket = text.indexOf('[')
+        if (firstBracket >= 0) {
+            val sub = text.substring(firstBracket).trim()
+            runCatching { return JSONArray(sub) }
+            // Recuperación si se truncó antes del último ']'
+            val lastInnerClose = sub.lastIndexOf(']')
+            if (lastInnerClose > 0) {
+                val repaired = sub.substring(0, lastInnerClose + 1).trimEnd().trimEnd(',') + "]"
+                runCatching { return JSONArray(repaired) }
+                val direct = sub.substring(0, lastInnerClose + 1)
+                runCatching { return JSONArray(direct) }
+            }
+        }
+        // Fallback si el modelo lo envolvió en {"items":[...]}
+        val obj = JSONObject(extractJsonObject(text))
+        return obj.optJSONArray("items") ?: JSONArray()
+    }
+
     fun extractJsonObject(raw: String): String {
         val candidate = normalizeBasicJsonSyntax(raw)
         if (runCatching { JSONObject(candidate) }.isSuccess) return candidate

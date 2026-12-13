@@ -1,12 +1,19 @@
 package com.rherale.centimo.ai
 
 import android.content.Context
+import com.google.ai.edge.litertlm.ActivationDataType
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.Modality
+import com.google.ai.edge.litertlm.ModelInfo
+import com.google.ai.edge.litertlm.NpuBrand
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.rherale.centimo.domain.AcceleratorPreference
@@ -17,6 +24,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class LlmRunMetrics(
+    val text: String,
+    val backendLabel: String,
+    val initTimeSec: Double = 0.0,
+    val ttftSec: Double = 0.0,
+    val prefillTokens: Int = 0,
+    val decodeTokens: Int = 0,
+    val prefillTokPerSec: Double = 0.0,
+    val decodeTokPerSec: Double = 0.0,
+    val wallMs: Long = 0L
+)
+
+@OptIn(ExperimentalApi::class)
 class LiteRtLmReceiptEngine(private val context: Context) {
 
     private data class LoadedKey(
@@ -28,17 +48,57 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private val mutex = Mutex()
     private var engine: Engine? = null
     private var loadedKey: LoadedKey? = null
+
+    @Volatile
+    private var activeConversation: Conversation? = null
+
     var activeBackendLabel: String = "OCR espacial (IA en espera)"
         private set
     var lastError: String? = null
         private set
+    var lastMetrics: LlmRunMetrics? = null
+        private set
+
+    private val persistentCacheDir: File by lazy {
+        File(context.filesDir, "litert_cache").apply { mkdirs() }
+    }
+
+    init {
+        configureExperimentalFlagsOnce()
+    }
+
+    /**
+     * Cancela al instante en C++ cualquier inferencia en curso sin esperar al fin del token actual.
+     */
+    fun cancelActiveInference() {
+        runCatching { activeConversation?.cancelProcess() }
+    }
+
+    fun inspectModelNpuBrand(modelFile: File): String {
+        return runCatching {
+            ModelInfo.from(modelFile.absolutePath).use { info ->
+                val brand = info.npuBrand(Modality.TEXT)
+                if (brand == NpuBrand.UNKNOWN) "Sin pesos NPU" else brand.name
+            }
+        }.getOrDefault("No detectado")
+    }
 
     suspend fun analyzeTextOnly(
         modelFile: File,
         spec: AiModelSpec,
         accelerator: AcceleratorPreference,
         ocrLayoutText: String
-    ): String = withContext(Dispatchers.IO) {
+    ): String = analyzeTextOnlyWithMetrics(modelFile, spec, accelerator, ocrLayoutText).text
+
+    suspend fun analyzeTextOnlyWithMetrics(
+        modelFile: File,
+        spec: AiModelSpec,
+        accelerator: AcceleratorPreference,
+        ocrLayoutText: String,
+        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT,
+        userPrompt: String = ReceiptPrompts.buildUserPrompt(ocrLayoutText, withVision = false),
+        maxOutputTokens: Int = 1536
+    ): LlmRunMetrics = withContext(Dispatchers.IO) {
         mutex.withLock {
             val activeEngine = ensureEngine(
                 modelFile = modelFile,
@@ -46,8 +106,39 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                 accelerator = accelerator,
                 requireVision = false
             )
-            val prompt = ReceiptPrompts.buildUserPrompt(ocrLayoutText, withVision = false)
-            runConversation(activeEngine, Contents.of(prompt))
+            runConversation(
+                activeEngine = activeEngine,
+                contents = Contents.of(userPrompt),
+                systemPrompt = systemPrompt,
+                maxOutputTokens = maxOutputTokens
+            )
+        }
+    }
+
+    /**
+     * Modo Enriquecedor Turbo (4–5× más rápido):
+     * recibe solo la lista numerada de productos ya cuadrados por OCR y devuelve un array compacto
+     * con nombres limpios y categorías (~60–120 tokens de salida en lugar de ~600–800).
+     */
+    suspend fun enrichItemsFast(
+        modelFile: File,
+        spec: AiModelSpec,
+        accelerator: AcceleratorPreference,
+        userPrompt: String
+    ): LlmRunMetrics = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val activeEngine = ensureEngine(
+                modelFile = modelFile,
+                spec = spec,
+                accelerator = accelerator,
+                requireVision = false
+            )
+            runConversation(
+                activeEngine = activeEngine,
+                contents = Contents.of(userPrompt),
+                systemPrompt = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
+                maxOutputTokens = 512
+            )
         }
     }
 
@@ -70,7 +161,12 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                 Content.ImageBytes(imageBytes),
                 Content.Text(prompt)
             )
-            runConversation(activeEngine, contents)
+            runConversation(
+                activeEngine = activeEngine,
+                contents = contents,
+                systemPrompt = ReceiptPrompts.SYSTEM_PROMPT,
+                maxOutputTokens = 1536
+            ).text
         }
     }
 
@@ -80,7 +176,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         accelerator: AcceleratorPreference,
         systemPrompt: String,
         userPrompt: String,
-        jsonSchema: String
+        @Suppress("UNUSED_PARAMETER") jsonSchema: String
     ): String = withContext(Dispatchers.IO) {
         mutex.withLock {
             val activeEngine = ensureEngine(
@@ -92,12 +188,14 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             runConversation(
                 activeEngine = activeEngine,
                 contents = Contents.of(userPrompt),
-                systemPrompt = systemPrompt
-            )
+                systemPrompt = systemPrompt,
+                maxOutputTokens = 1024
+            ).text
         }
     }
 
     suspend fun release() = withContext(Dispatchers.IO) {
+        cancelActiveInference()
         mutex.withLock {
             runCatching { engine?.close() }
             engine = null
@@ -109,20 +207,42 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     private fun runConversation(
         activeEngine: Engine,
         contents: Contents,
-        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT
-    ): String {
-        // Desactivamos constrained decoding (XGrammar sobre vocabulario 256k de Gemma 4
-        // bloquea o ralentiza minutos en móvil); ReceiptJsonParser ya extrae JSON limpio.
+        systemPrompt: String = ReceiptPrompts.SYSTEM_PROMPT,
+        maxOutputTokens: Int = 1536
+    ): LlmRunMetrics {
+        // Greedy decoding puro (topK = 1, temp = 0.0): evita ordenar softmax sobre 256k tokens
+        // en cada paso y produce JSON más limpio y determinista.
         val convConfig = ConversationConfig(
             systemInstruction = Contents.of(systemPrompt),
-            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
-            maxOutputToken = 1536,
+            samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+            maxOutputToken = maxOutputTokens,
             thinkingConfig = ThinkingConfig(enableThinking = false),
             enableResponseFormat = false
         )
+        val t0 = System.currentTimeMillis()
         return activeEngine.createConversation(convConfig).use { conversation ->
-            val response = conversation.sendMessage(contents = contents)
-            extractMessageText(response)
+            activeConversation = conversation
+            try {
+                val response = conversation.sendMessage(contents = contents)
+                val text = extractMessageText(response)
+                val wallMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
+                val metrics = LlmRunMetrics(
+                    text = text,
+                    backendLabel = activeBackendLabel,
+                    initTimeSec = bench?.initTimeInSecond ?: 0.0,
+                    ttftSec = bench?.timeToFirstTokenInSecond ?: 0.0,
+                    prefillTokens = bench?.lastPrefillTokenCount ?: 0,
+                    decodeTokens = bench?.lastDecodeTokenCount ?: 0,
+                    prefillTokPerSec = bench?.lastPrefillTokensPerSecond ?: 0.0,
+                    decodeTokPerSec = bench?.lastDecodeTokensPerSecond ?: 0.0,
+                    wallMs = wallMs
+                )
+                lastMetrics = metrics
+                metrics
+            } finally {
+                activeConversation = null
+            }
         }
     }
 
@@ -160,38 +280,63 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         engine = null
         loadedKey = null
 
-        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
-        val attempts: List<Pair<Backend, String>> = when (accelerator) {
-            AcceleratorPreference.GPU -> listOf(
-                Backend.GPU() to "GPU",
-                Backend.CPU(threadCount = cpuThreads) to "CPU (fallback)"
-            )
-            AcceleratorPreference.CPU -> listOf(
-                Backend.CPU(threadCount = cpuThreads) to "CPU"
-            )
-            AcceleratorPreference.AUTO -> listOf(
-                Backend.GPU() to "GPU",
-                Backend.CPU(threadCount = cpuThreads) to "CPU"
-            )
+        val bigCoreThreads = optimalBigCoreThreads(Runtime.getRuntime().availableProcessors())
+        val hasNpuWeights = runCatching {
+            ModelInfo.from(modelFile.absolutePath).use { info ->
+                info.npuBrand(Modality.TEXT) != NpuBrand.UNKNOWN
+            }
+        }.getOrDefault(false)
+
+        data class BackendAttempt(
+            val backend: Backend,
+            val activationType: ActivationDataType?,
+            val label: String
+        )
+
+        val attempts = mutableListOf<BackendAttempt>()
+        when (accelerator) {
+            AcceleratorPreference.AUTO -> {
+                if (hasNpuWeights) {
+                    attempts += BackendAttempt(
+                        Backend.NPU(context.applicationInfo.nativeLibraryDir),
+                        ActivationDataType.FLOAT16,
+                        "NPU"
+                    )
+                }
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, "GPU FP16")
+                attempts += BackendAttempt(Backend.GPU(), null, "GPU")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, "CPU FP16 (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU (${bigCoreThreads}h)")
+            }
+            AcceleratorPreference.GPU -> {
+                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, "GPU FP16")
+                attempts += BackendAttempt(Backend.GPU(), null, "GPU")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU fallback (${bigCoreThreads}h)")
+            }
+            AcceleratorPreference.CPU -> {
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, "CPU FP16 (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, "CPU (${bigCoreThreads}h)")
+            }
         }
 
         var initError: Throwable? = null
-        for ((backend, label) in attempts) {
+        for (attempt in attempts) {
             try {
-                val visionBackend = if (needVision) backend else null
+                val visionBackend = if (needVision) attempt.backend else null
                 val config = EngineConfig(
                     modelPath = modelFile.absolutePath,
-                    backend = backend,
+                    backend = attempt.backend,
                     visionBackend = visionBackend,
                     maxNumTokens = 3072,
-                    cacheDir = context.cacheDir.path
+                    cacheDir = persistentCacheDir.path,
+                    activationDataType = attempt.activationType
                 )
                 val newEngine = Engine(config)
                 newEngine.initialize()
                 engine = newEngine
                 loadedKey = desired
                 lastError = null
-                activeBackendLabel = if (needVision) "$label · Visión" else "$label · Texto"
+                activeBackendLabel = if (needVision) "${attempt.label} · Visión" else "${attempt.label} · Texto"
                 return newEngine
             } catch (t: Throwable) {
                 initError = t
@@ -205,6 +350,33 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var flagsConfigured = false
+
+        private fun configureExperimentalFlagsOnce() {
+            if (flagsConfigured) return
+            flagsConfigured = true
+            runCatching {
+                ExperimentalFlags.enableBenchmark = true
+                ExperimentalFlags.enableConversationConstrainedDecoding = false
+                ExperimentalFlags.visualTokenBudget = 256
+                ExperimentalFlags.enableNeonForNpuGreedySampling = true
+                ExperimentalFlags.useHwCacheUpdateForNpu = true
+            }
+        }
+
+        /**
+         * En SoCs ARMv9 big.LITTLE de 8 núcleos (como Dimensity 9200+ 1×X3 + 3×A715 + 4×A510
+         * o Snapdragon 8 Gen 2/3), fijar 4 hilos mantiene la inferencia XNNPACK en los núcleos
+         * grandes evitando cuellos de sincronización con los núcleos de eficiencia A510.
+         */
+        fun optimalBigCoreThreads(totalCores: Int): Int = when {
+            totalCores >= 8 -> 4
+            totalCores >= 6 -> 4
+            totalCores >= 4 -> 3
+            else -> totalCores.coerceAtLeast(1)
+        }
+
         /**
          * Permite reutilizar un motor ya cargado con Visión para prompts de solo texto
          * sin descargar ni recargar los pesos (~3,6 GB) entre tickets.

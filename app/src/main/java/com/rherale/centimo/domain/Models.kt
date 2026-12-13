@@ -184,9 +184,9 @@ enum class AnalysisMode(val displayName: String, val description: String) {
 }
 
 enum class AcceleratorPreference(val displayName: String) {
-    AUTO("Automático (GPU → CPU)"),
-    GPU("GPU (OpenCL/ML Drift)"),
-    CPU("CPU (XNNPACK 4 hilos)")
+    AUTO("Automático (NPU → GPU FP16 → CPU)"),
+    GPU("GPU (FP16 OpenCL/Vulkan)"),
+    CPU("CPU (4 núcleos big XNNPACK)")
 }
 
 data class AiModelSpec(

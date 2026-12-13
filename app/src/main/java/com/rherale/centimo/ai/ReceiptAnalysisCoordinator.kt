@@ -36,6 +36,10 @@ class ReceiptAnalysisCoordinator(
 
     fun currentBackendLabel(): String = aiEngine.activeBackendLabel
 
+    fun cancelActiveAiInference() {
+        aiEngine.cancelActiveInference()
+    }
+
     suspend fun copyUriToManagedFile(uri: Uri): Pair<File, String> = withContext(Dispatchers.IO) {
         val outFile = File(receiptsDir, "ticket_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -157,6 +161,7 @@ class ReceiptAnalysisCoordinator(
                     imageFile = imageFile,
                     imageSha256 = imageSha256,
                     ocrText = ocrText,
+                    deterministic = deterministic,
                     modelFile = modelFile,
                     spec = spec,
                     mode = effectiveMode,
@@ -164,7 +169,12 @@ class ReceiptAnalysisCoordinator(
                     categoryRules = categoryRules,
                     allowVisionEscalation = allowVisionEscalation
                 )
-                lastRunEngineLabel = aiEngine.activeBackendLabel
+                val tokSec = aiEngine.lastMetrics?.decodeTokPerSec ?: 0.0
+                lastRunEngineLabel = if (tokSec > 0.5) {
+                    String.format(java.util.Locale.forLanguageTag("es-ES"), "%s (%.1f tok/s)", aiEngine.activeBackendLabel, tokSec)
+                } else {
+                    aiEngine.activeBackendLabel
+                }
                 if (aiReceipt != null) {
                     if (aiReceipt.needsReview && !deterministic.needsReview && !bypassFastPath && forceMode == null) {
                         return deterministic.copy(
@@ -200,6 +210,7 @@ class ReceiptAnalysisCoordinator(
         imageFile: File,
         imageSha256: String,
         ocrText: String,
+        deterministic: Receipt,
         modelFile: File,
         spec: AiModelSpec,
         mode: AnalysisMode,
@@ -221,7 +232,28 @@ class ReceiptAnalysisCoordinator(
             )
         }
 
-        // Paso 1: OCR espacial + IA de texto (muy rápido)
+        // Vía Turbo Enriquecedor (4–5× más rápido): si el OCR ya extrajo precios y cantidades
+        // consistentes, pedimos a Gemma/Qwen SOLO limpiar nombres y categorías (~80 tokens vs ~650).
+        if (canUseTurboEnricher(deterministic, mode)) {
+            val enrichPrompt = ReceiptPrompts.buildEnrichPrompt(
+                merchantName = deterministic.merchantName,
+                rawItemNames = deterministic.items.map { it.rawName.ifBlank { it.normalizedName } }
+            )
+            val enrichRun = runCatching {
+                val res = aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
+                ReceiptJsonParser.applyEnrichmentJson(
+                    baseReceipt = deterministic,
+                    jsonText = res.text,
+                    analysisEngine = "${spec.id}-turbo-texto",
+                    categoryRules = categoryRules
+                )
+            }.getOrNull()
+            if (enrichRun != null) {
+                return enrichRun
+            }
+        }
+
+        // Paso 1 completo: OCR espacial + IA de texto (cuando hay descuadre real o faltan artículos)
         val textJson = aiEngine.analyzeTextOnly(modelFile, spec, accelerator, ocrText)
         val firstPass = ReceiptJsonParser.parse(
             jsonText = textJson,
@@ -265,6 +297,17 @@ class ReceiptAnalysisCoordinator(
          * ya cuadra aritméticamente el ticket al céntimo, reconoce el comercio/fecha y clasifica
          * prácticamente todos los artículos, evita la inferencia LLM (~15-60 s/ticket).
          */
+        /**
+         * Determina si un ticket puede usar el Modo Enriquecedor Turbo (~5× más rápido):
+         * precios/cantidades ya extraídos limpiamente por OCR; la IA solo refina nombres y categorías.
+         */
+        fun canUseTurboEnricher(deterministic: Receipt, mode: AnalysisMode): Boolean {
+            if (mode == AnalysisMode.VISION_PLUS_OCR) return false
+            if (deterministic.items.isEmpty() || deterministic.total <= 0.0) return false
+            if (!deterministic.needsReview) return true
+            return deterministic.items.size >= 2 && kotlin.math.abs(deterministic.discrepancyAmount) <= 0.15
+        }
+
         /**
          * Decide si el resultado de Capa 2 (PaddleOCR v5) mejora realmente al de Capa 1 (ML Kit).
          * Política conservadora de calidad: ML Kit tiene mejor ortografía española en tickets nítidos,

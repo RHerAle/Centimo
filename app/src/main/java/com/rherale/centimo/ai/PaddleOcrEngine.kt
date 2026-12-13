@@ -52,6 +52,9 @@ class PaddleOcrEngine(private val context: Context) {
     private var recSession: OrtSession? = null
     private var charTable: List<String> = emptyList()
 
+    var activeExecutionProvider: String = "Sin inicializar"
+        private set
+
     val isBundledAvailable: Boolean by lazy {
         runCatching {
             val files = context.assets.list(ASSET_DIR)?.toSet().orEmpty()
@@ -85,22 +88,8 @@ class PaddleOcrEngine(private val context: Context) {
                 val boxes = detectTextBoxes(env, det, working)
                 if (boxes.isEmpty()) return@withContext ""
 
-                val ocrBoxes = mutableListOf<OcrBox>()
                 val capped = boxes.take(MAX_BOXES_PER_RECEIPT)
-                for (box in capped) {
-                    val recResult = recognizeCrop(env, rec, working, box)
-                    if (recResult.text.isNotBlank() && recResult.confidence >= REC_MIN_CONFIDENCE) {
-                        ocrBoxes.add(
-                            OcrBox(
-                                text = recResult.text.trim(),
-                                left = box.left,
-                                top = box.top,
-                                right = box.right,
-                                bottom = box.bottom
-                            )
-                        )
-                    }
-                }
+                val ocrBoxes = recognizeCropsBatched(env, rec, working, capped)
                 if (ocrBoxes.isEmpty()) "" else SpatialReceiptLayoutReconstructor.reconstruct(ocrBoxes)
             } finally {
                 if (working !== source) working.recycle()
@@ -129,11 +118,16 @@ class PaddleOcrEngine(private val context: Context) {
         }
         charTable = loadLatinCharTable(dictLines)
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = LiteRtLmReceiptEngine.optimalBigCoreThreads(Runtime.getRuntime().availableProcessors())
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(threads)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setMemoryPatternOptimization(true)
         }
+        val xnnOk = runCatching {
+            opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+        }.isSuccess
+        activeExecutionProvider = if (xnnOk) "XNNPACK ARM64 (${threads}h)" else "CPU (${threads}h)"
         detSession = env.createSession(detFile.absolutePath, opts)
         recSession = env.createSession(recFile.absolutePath, opts)
     }
@@ -209,56 +203,111 @@ class PaddleOcrEngine(private val context: Context) {
         )
     }
 
-    private fun recognizeCrop(
+    private data class PreparedCrop(
+        val box: DetectedBox,
+        val scaledW: Int,
+        val pixels: IntArray
+    )
+
+    /**
+     * Reconocimiento por lotes agrupados por ancho (hasta 8 líneas por llamada ONNX):
+     * reduce ~6× la sobrecarga JNI y aprovecha el paralelismo SIMD de XNNPACK.
+     */
+    private fun recognizeCropsBatched(
         env: OrtEnvironment,
         session: OrtSession,
         bitmap: Bitmap,
-        box: DetectedBox
-    ): CtcDecodeResult {
+        boxes: List<DetectedBox>
+    ): List<OcrBox> {
         val padX = 6
         val padY = 4
-        val left = (box.left - padX).coerceIn(0, bitmap.width - 1)
-        val top = (box.top - padY).coerceIn(0, bitmap.height - 1)
-        val right = (box.right + padX).coerceIn(left + 1, bitmap.width)
-        val bottom = (box.bottom + padY).coerceIn(top + 1, bitmap.height)
-        val cropW = right - left
-        val cropH = bottom - top
-        if (cropW < 3 || cropH < 3) return CtcDecodeResult("", 0f)
+        val prepared = ArrayList<PreparedCrop>(boxes.size)
+        for (box in boxes) {
+            val left = (box.left - padX).coerceIn(0, bitmap.width - 1)
+            val top = (box.top - padY).coerceIn(0, bitmap.height - 1)
+            val right = (box.right + padX).coerceIn(left + 1, bitmap.width)
+            val bottom = (box.bottom + padY).coerceIn(top + 1, bitmap.height)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW < 3 || cropH < 3) continue
 
-        val crop = Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
-        val scaledW = ceil(cropW.toDouble() * REC_IMG_HEIGHT / cropH.toDouble())
-            .toInt()
-            .coerceIn(REC_MIN_WIDTH, REC_MAX_WIDTH)
-        val resized = Bitmap.createScaledBitmap(crop, scaledW, REC_IMG_HEIGHT, true)
-        crop.recycle()
+            val crop = Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
+            val scaledW = ceil(cropW.toDouble() * REC_IMG_HEIGHT / cropH.toDouble())
+                .toInt()
+                .coerceIn(REC_MIN_WIDTH, REC_MAX_WIDTH)
+            val resized = Bitmap.createScaledBitmap(crop, scaledW, REC_IMG_HEIGHT, true)
+            crop.recycle()
 
-        val pixels = IntArray(scaledW * REC_IMG_HEIGHT)
-        resized.getPixels(pixels, 0, scaledW, 0, 0, scaledW, REC_IMG_HEIGHT)
-        resized.recycle()
-
-        val planeSize = scaledW * REC_IMG_HEIGHT
-        val floatData = FloatArray(3 * planeSize)
-        for (i in 0 until planeSize) {
-            val px = pixels[i]
-            val r = ((px ushr 16) and 0xFF) / 255f
-            val g = ((px ushr 8) and 0xFF) / 255f
-            val b = (px and 0xFF) / 255f
-            // PaddleOCR PP-OCRv4/v5 rec normalization: (pixel / 255 - 0.5) / 0.5
-            floatData[i] = (b - 0.5f) / 0.5f
-            floatData[planeSize + i] = (g - 0.5f) / 0.5f
-            floatData[2 * planeSize + i] = (r - 0.5f) / 0.5f
+            val pixels = IntArray(scaledW * REC_IMG_HEIGHT)
+            resized.getPixels(pixels, 0, scaledW, 0, 0, scaledW, REC_IMG_HEIGHT)
+            resized.recycle()
+            prepared.add(PreparedCrop(box, scaledW, pixels))
         }
+        if (prepared.isEmpty()) return emptyList()
+
+        // Ordenar por ancho minimiza el relleno derecho (padding = 0.0f) dentro de cada lote
+        prepared.sortBy { it.scaledW }
 
         val inputName = session.inputNames.first()
-        val shape = longArrayOf(1L, 3L, REC_IMG_HEIGHT.toLong(), scaledW.toLong())
-        return OnnxTensor.createTensor(env, FloatBuffer.wrap(floatData), shape).use { inputTensor ->
-            session.run(mapOf(inputName to inputTensor)).use { result ->
-                @Suppress("UNCHECKED_CAST")
-                val batch = result[0].value as? Array<Array<FloatArray>>
-                val seq = batch?.firstOrNull() ?: return@use CtcDecodeResult("", 0f)
-                ctcDecode(seq, charTable)
+        val outBoxes = mutableListOf<OcrBox>()
+        var offset = 0
+        while (offset < prepared.size) {
+            val end = min(offset + REC_BATCH_SIZE, prepared.size)
+            val batch = prepared.subList(offset, end)
+            offset = end
+
+            val batchCount = batch.size
+            val batchW = batch.maxOf { it.scaledW }
+            val planeSize = batchW * REC_IMG_HEIGHT
+            val sampleStride = 3 * planeSize
+            val floatData = FloatArray(batchCount * sampleStride) // 0.0f = padding estándar PaddleOCR
+
+            for (b in 0 until batchCount) {
+                val item = batch[b]
+                val baseOff = b * sampleStride
+                val w = item.scaledW
+                val pxArr = item.pixels
+                for (y in 0 until REC_IMG_HEIGHT) {
+                    val srcRow = y * w
+                    val dstRow = y * batchW
+                    for (x in 0 until w) {
+                        val px = pxArr[srcRow + x]
+                        val r = ((px ushr 16) and 0xFF) / 255f
+                        val g = ((px ushr 8) and 0xFF) / 255f
+                        val bl = (px and 0xFF) / 255f
+                        val idx = dstRow + x
+                        floatData[baseOff + idx] = (bl - 0.5f) / 0.5f
+                        floatData[baseOff + planeSize + idx] = (g - 0.5f) / 0.5f
+                        floatData[baseOff + 2 * planeSize + idx] = (r - 0.5f) / 0.5f
+                    }
+                }
+            }
+
+            val shape = longArrayOf(batchCount.toLong(), 3L, REC_IMG_HEIGHT.toLong(), batchW.toLong())
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(floatData), shape).use { inputTensor ->
+                session.run(mapOf(inputName to inputTensor)).use { result ->
+                    @Suppress("UNCHECKED_CAST")
+                    val seqBatch = result[0].value as? Array<Array<FloatArray>> ?: return@use
+                    val count = min(batchCount, seqBatch.size)
+                    for (b in 0 until count) {
+                        val decoded = ctcDecode(seqBatch[b], charTable)
+                        if (decoded.text.isNotBlank() && decoded.confidence >= REC_MIN_CONFIDENCE) {
+                            val box = batch[b].box
+                            outBoxes.add(
+                                OcrBox(
+                                    text = decoded.text.trim(),
+                                    left = box.left,
+                                    top = box.top,
+                                    right = box.right,
+                                    bottom = box.bottom
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
+        return outBoxes
     }
 
     private fun enhanceThermalContrast(source: Bitmap): Bitmap {
@@ -337,6 +386,7 @@ class PaddleOcrEngine(private val context: Context) {
         private const val REC_MIN_WIDTH = 32
         private const val REC_MAX_WIDTH = 960
         private const val REC_MIN_CONFIDENCE = 0.62f
+        private const val REC_BATCH_SIZE = 8
         private const val MAX_BOXES_PER_RECEIPT = 220
 
         /**

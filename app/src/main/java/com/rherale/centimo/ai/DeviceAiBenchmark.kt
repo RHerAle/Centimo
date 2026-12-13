@@ -29,6 +29,21 @@ data class DeviceHardwareProfile(
     val primaryAbi: String
 )
 
+data class BackendBenchmarkResult(
+    val accelerator: AcceleratorPreference,
+    val backendLabel: String,
+    val wallMs: Long,
+    val initSec: Double = 0.0,
+    val ttftSec: Double = 0.0,
+    val prefillTokens: Int = 0,
+    val decodeTokens: Int = 0,
+    val prefillTokPerSec: Double = 0.0,
+    val decodeTokPerSec: Double = 0.0,
+    val error: String? = null
+) {
+    val isSuccess: Boolean get() = error == null
+}
+
 data class ModelRecommendation(
     val recommendedModelId: String?,
     val recommendedLabel: String,
@@ -46,11 +61,14 @@ data class BenchmarkReport(
     val mlKitCharsRead: Int = 0,
     val paddleOcrMs: Long? = null,
     val paddleCharsRead: Int = 0,
+    val paddleExecutionProvider: String = "",
     val cpuScore: Int = 0,
     val activeLlmModelName: String? = null,
+    val activeLlmNpuStatus: String? = null,
     val activeLlmBackend: String? = null,
     val activeLlmMs: Long? = null,
     val activeLlmError: String? = null,
+    val backendResults: List<BackendBenchmarkResult> = emptyList(),
     val completedAt: Long = System.currentTimeMillis()
 )
 
@@ -63,9 +81,10 @@ data class BenchmarkUiState(
 )
 
 /**
- * Perfilador de hardware y benchmark interno de Céntimo:
- * mide la velocidad real de ML Kit (Capa 1), PaddleOCR v5 ONNX (Capa 2), CPU y (si está descargado)
- * el modelo LiteRT-LM activo para recomendar el motor ideal en cada teléfono.
+ * Perfilador de hardware y benchmark Pro de Céntimo:
+ * mide ML Kit (Capa 1), PaddleOCR v5 XNNPACK (Capa 2), CPU, y compara en vivo
+ * GPU FP16 vs CPU (4 núcleos big) usando `BenchmarkInfo` nativo de LiteRT-LM
+ * (`prefill tok/s`, `decode tok/s`, `TTFT`, `init s`) en el Modo Enriquecedor Turbo.
  */
 object DeviceAiBenchmark {
 
@@ -105,7 +124,8 @@ object DeviceAiBenchmark {
         hardware: DeviceHardwareProfile,
         cpuScore: Int? = null,
         measuredLlmMs: Long? = null,
-        measuredLlmModelId: String? = null
+        measuredLlmModelId: String? = null,
+        backendResults: List<BackendBenchmarkResult> = emptyList()
     ): ModelRecommendation {
         val speedFactor = when {
             cpuScore == null -> when {
@@ -119,21 +139,34 @@ object DeviceAiBenchmark {
             else -> 2.1
         }
 
+        // Estimaciones en Modo Enriquecedor Turbo (~90 tokens de salida)
         val estimates = linkedMapOf(
-            "gemma-4-e2b" to round1(5.5 * speedFactor),
-            "qwen-3.5-4b" to round1(8.0 * speedFactor),
-            "qwen-3.5-2b-vl" to round1(9.5 * speedFactor),
-            "gemma-4-e4b" to round1(11.5 * speedFactor)
+            "gemma-4-e2b" to round1(3.2 * speedFactor),
+            "qwen-3.5-4b" to round1(4.5 * speedFactor),
+            "qwen-3.5-2b-vl" to round1(5.2 * speedFactor),
+            "gemma-4-e4b" to round1(6.5 * speedFactor)
         )
-        if (measuredLlmMs != null && measuredLlmModelId != null) {
+
+        val winningBackend = pickFastestBackend(backendResults)
+        if (winningBackend != null && measuredLlmModelId != null) {
+            val estTurboSec = if (winningBackend.decodeTokPerSec > 1.0) {
+                round1(winningBackend.ttftSec + 95.0 / winningBackend.decodeTokPerSec)
+            } else {
+                round1(winningBackend.wallMs / 1000.0)
+            }
+            estimates[measuredLlmModelId] = estTurboSec
+        } else if (measuredLlmMs != null && measuredLlmModelId != null) {
             estimates[measuredLlmModelId] = round1(measuredLlmMs / 1000.0)
         }
+
+        val bestAcc = winningBackend?.accelerator
+            ?: if (hardware.hasVulkanGpu) AcceleratorPreference.AUTO else AcceleratorPreference.CPU
 
         val isArm64 = hardware.primaryAbi.contains("64")
         if (!isArm64 || hardware.totalRamGb < 5.5 || hardware.freeStorageGb < 2.8) {
             val reason = when {
                 !isArm64 -> "Tu dispositivo es de 32 bits; los modelos LiteRT-LM requieren ARM64. Usa el Doble OCR integrado (ML Kit + PaddleOCR v5)."
-                hardware.totalRamGb < 5.5 -> "Con ${hardware.totalRamGb} GB de RAM un LLM local podría cerrar la app. La doble capa ML Kit + PaddleOCR v5 integrada resuelve tickets en <1 s sin descargar nada."
+                hardware.totalRamGb < 5.5 -> "Con ${hardware.totalRamGb} GB de RAM un LLM local podría cerrar la app. La doble capa ML Kit + PaddleOCR v5 integrada resuelve tickets en <1 s."
                 else -> "Espacio libre ajustado (${hardware.freeStorageGb} GB). Libera al menos 3 GB para un LLM o usa el Doble OCR integrado."
             }
             return ModelRecommendation(
@@ -147,36 +180,43 @@ object DeviceAiBenchmark {
             )
         }
 
-        // Si el usuario tiene >= 11 GB RAM y buena potencia -> Gemma 4 E4B (o Gemma 4 E2B si el benchmark real de E4B fue lento)
-        val e4bTooSlow = measuredLlmModelId == "gemma-4-e4b" && (measuredLlmMs ?: 0L) > 35_000L
+        val effectiveMeasuredMs = winningBackend?.wallMs ?: measuredLlmMs
+        val e4bTooSlow = measuredLlmModelId == "gemma-4-e4b" &&
+            ((effectiveMeasuredMs ?: 0L) > 35_000L || (winningBackend != null && winningBackend.decodeTokPerSec in 0.1..5.0))
+
         return when {
             hardware.totalRamGb >= 11.0 && hardware.freeStorageGb >= 4.5 && !e4bTooSlow && (cpuScore == null || cpuScore >= 420) -> {
+                val winNote = winningBackend?.let {
+                    if (it.decodeTokPerSec > 0.5) {
+                        " Backend ganador en tu móvil: ${it.backendLabel} (${round1(it.decodeTokPerSec)} tok/s)."
+                    } else {
+                        " Backend ganador: ${it.backendLabel}."
+                    }
+                } ?: ""
                 ModelRecommendation(
                     recommendedModelId = "gemma-4-e4b",
                     recommendedLabel = "Gemma 4 E4B (Multimodal)",
                     tierBadge = "Óptimo · ${hardware.totalRamGb} GB RAM",
-                    reasoning = "Tu móvil tiene margen de sobra (${hardware.totalRamGb} GB RAM, ${hardware.cpuCores} núcleos). " +
-                        "Usa modo Híbrido en Cascada: ML Kit + PaddleOCR v5 resuelven ~90% en <1 s y Gemma 4 E4B entra solo en tickets difíciles.",
+                    reasoning = "Tu móvil va sobrado (${hardware.totalRamGb} GB RAM, ${hardware.cpuCores} núcleos). " +
+                        "Con Modo Enriquecedor Turbo + Doble OCR tendrás precisión máxima en pocos segundos.$winNote",
                     suggestedMode = AnalysisMode.HYBRID_SMART,
-                    suggestedAccelerator = if (hardware.hasVulkanGpu) AcceleratorPreference.AUTO else AcceleratorPreference.CPU,
+                    suggestedAccelerator = bestAcc,
                     estimatedSecondsByModelId = estimates
                 )
             }
             hardware.totalRamGb >= 7.5 && hardware.freeStorageGb >= 3.3 -> {
-                val pickId = if (e4bTooSlow || (cpuScore != null && cpuScore < 420)) "gemma-4-e2b" else "gemma-4-e2b"
-                val spec = AiModelCatalog.byId(pickId)
+                val spec = AiModelCatalog.byId("gemma-4-e2b")
                 ModelRecommendation(
                     recommendedModelId = spec.id,
                     recommendedLabel = spec.displayName,
                     tierBadge = if (e4bTooSlow) "Más ágil para tu SoC" else "Equilibrado · ${hardware.totalRamGb} GB RAM",
                     reasoning = if (e4bTooSlow) {
-                        "Gemma 4 E4B resultó pesado en tu procesador (${round1((measuredLlmMs ?: 0L) / 1000.0)} s). " +
-                            "Gemma 4 E2B mantiene visión + texto con la mitad de latencia y menos RAM."
+                        "Gemma 4 E4B resultó pesado en tu procesador. Gemma 4 E2B mantiene visión + texto con casi el doble de tok/s y menos calor."
                     } else {
-                        "Con ${hardware.totalRamGb} GB de RAM, Gemma 4 E2B es el equilibrio ideal entre velocidad, precisión en español y soporte de visión."
+                        "Con ${hardware.totalRamGb} GB de RAM, Gemma 4 E2B es el equilibrio ideal entre velocidad, español y soporte de visión."
                     },
                     suggestedMode = AnalysisMode.HYBRID_SMART,
-                    suggestedAccelerator = if (hardware.hasVulkanGpu) AcceleratorPreference.AUTO else AcceleratorPreference.CPU,
+                    suggestedAccelerator = bestAcc,
                     estimatedSecondsByModelId = estimates
                 )
             }
@@ -195,6 +235,17 @@ object DeviceAiBenchmark {
         }
     }
 
+    fun pickFastestBackend(results: List<BackendBenchmarkResult>): BackendBenchmarkResult? {
+        val ok = results.filter { it.isSuccess }
+        if (ok.isEmpty()) return null
+        val withDecode = ok.filter { it.decodeTokPerSec > 0.5 }
+        return if (withDecode.isNotEmpty()) {
+            withDecode.maxByOrNull { it.decodeTokPerSec }
+        } else {
+            ok.minByOrNull { it.wallMs }
+        }
+    }
+
     suspend fun runFullBenchmark(
         context: Context,
         mlKitOcr: MlKitOcrEngine,
@@ -202,10 +253,10 @@ object DeviceAiBenchmark {
         aiEngine: LiteRtLmReceiptEngine,
         modelManager: ModelDownloadManager,
         activeModelId: String,
-        accelerator: AcceleratorPreference,
+        @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference,
         onStep: (String) -> Unit
     ): BenchmarkReport = withContext(Dispatchers.Default) {
-        onStep("Detectando RAM, núcleos y GPU...")
+        onStep("Detectando RAM, núcleos big y GPU...")
         val hw = inspectHardware(context)
 
         val syntheticBitmap = renderSyntheticReceiptBitmap()
@@ -213,6 +264,7 @@ object DeviceAiBenchmark {
         var mlKitChars = 0
         var paddleMs: Long? = null
         var paddleChars = 0
+        var paddleEp = ""
 
         try {
             onStep("Midiendo Capa 1: ML Kit OCR espacial...")
@@ -222,61 +274,104 @@ object DeviceAiBenchmark {
             mlKitChars = mlText.length
 
             if (paddleOcr.isBundledAvailable) {
-                onStep("Midiendo Capa 2: PaddleOCR v5 ONNX integrado...")
+                onStep("Midiendo Capa 2: PaddleOCR v5 XNNPACK (lotes)...")
                 val tPad = System.currentTimeMillis()
                 val padText = runCatching { paddleOcr.recognizeBitmap(syntheticBitmap, enhanceContrast = false) }.getOrDefault("")
                 paddleMs = (System.currentTimeMillis() - tPad).coerceAtLeast(1L)
                 paddleChars = padText.length
+                paddleEp = paddleOcr.activeExecutionProvider
             }
         } finally {
             syntheticBitmap.recycle()
         }
 
-        onStep("Midiendo rendimiento CPU de inferencia...")
+        onStep("Midiendo índice CPU de inferencia...")
         val cpuScore = runCpuMicroBenchmark()
 
         var llmName: String? = null
-        var llmBackend: String? = null
-        var llmMs: Long? = null
-        var llmErr: String? = null
+        var llmNpuStatus: String? = null
+        val backendResults = mutableListOf<BackendBenchmarkResult>()
         val activeSpec = AiModelCatalog.byId(activeModelId)
         val modelFile = modelManager.downloadedFileFor(activeSpec.id)
+
         if (modelFile != null) {
             llmName = activeSpec.displayName
-            onStep("Probando modelo IA activo (${activeSpec.displayName})...")
-            val tLlm = System.currentTimeMillis()
-            val result = withTimeoutOrNull(45_000L) {
-                runCatching {
-                    aiEngine.analyzeTextOnly(
-                        modelFile = modelFile,
-                        spec = activeSpec,
-                        accelerator = accelerator,
-                        ocrLayoutText = SAMPLE_BENCHMARK_OCR
-                    )
+            llmNpuStatus = aiEngine.inspectModelNpuBrand(modelFile)
+
+            val probePrompt = ReceiptPrompts.buildEnrichPrompt(
+                merchantName = "Mercadona",
+                rawItemNames = listOf(
+                    "1 FUET ESPETEC EXTRA",
+                    "1 PLUMA",
+                    "1 AC.OL.VG.EX.1L",
+                    "1 ABRILLANTADOR LAVAV.",
+                    "1 CH.HYDRA PANTENE"
+                )
+            )
+
+            // Probamos GPU FP16 y CPU (4 núcleos big) con el mismo prompt Turbo Enricher
+            val backendsToTest = listOf(
+                AcceleratorPreference.GPU to "GPU FP16",
+                AcceleratorPreference.CPU to "CPU (${LiteRtLmReceiptEngine.optimalBigCoreThreads(hw.cpuCores)} núcleos big)"
+            )
+
+            for ((acc, label) in backendsToTest) {
+                onStep("Probando ${activeSpec.displayName} en $label...")
+                val t0 = System.currentTimeMillis()
+                val res = withTimeoutOrNull(45_000L) {
+                    runCatching {
+                        aiEngine.enrichItemsFast(
+                            modelFile = modelFile,
+                            spec = activeSpec,
+                            accelerator = acc,
+                            userPrompt = probePrompt
+                        )
+                    }
                 }
-            }
-            val elapsed = System.currentTimeMillis() - tLlm
-            when {
-                result == null -> {
-                    llmMs = elapsed
-                    llmErr = "Superó 45 s (demasiado pesado para lotes)"
-                }
-                result.isSuccess -> {
-                    llmMs = elapsed
-                    llmBackend = aiEngine.activeBackendLabel
-                }
-                else -> {
-                    llmMs = elapsed
-                    llmErr = result.exceptionOrNull()?.message?.take(70) ?: "Error de inicialización"
+                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                when {
+                    res == null -> {
+                        aiEngine.cancelActiveInference()
+                        backendResults += BackendBenchmarkResult(
+                            accelerator = acc,
+                            backendLabel = label,
+                            wallMs = elapsed,
+                            error = "Timeout >45 s"
+                        )
+                    }
+                    res.isSuccess -> {
+                        val m = res.getOrThrow()
+                        backendResults += BackendBenchmarkResult(
+                            accelerator = acc,
+                            backendLabel = m.backendLabel,
+                            wallMs = m.wallMs,
+                            initSec = m.initTimeSec,
+                            ttftSec = m.ttftSec,
+                            prefillTokens = m.prefillTokens,
+                            decodeTokens = m.decodeTokens,
+                            prefillTokPerSec = m.prefillTokPerSec,
+                            decodeTokPerSec = m.decodeTokPerSec
+                        )
+                    }
+                    else -> {
+                        backendResults += BackendBenchmarkResult(
+                            accelerator = acc,
+                            backendLabel = label,
+                            wallMs = elapsed,
+                            error = res.exceptionOrNull()?.message?.take(60) ?: "Error"
+                        )
+                    }
                 }
             }
         }
 
+        val winner = pickFastestBackend(backendResults)
         val rec = recommendModel(
             hardware = hw,
             cpuScore = cpuScore,
-            measuredLlmMs = llmMs,
-            measuredLlmModelId = if (modelFile != null) activeSpec.id else null
+            measuredLlmMs = winner?.wallMs ?: backendResults.firstOrNull()?.wallMs,
+            measuredLlmModelId = if (modelFile != null) activeSpec.id else null,
+            backendResults = backendResults
         )
 
         BenchmarkReport(
@@ -286,16 +381,18 @@ object DeviceAiBenchmark {
             mlKitCharsRead = mlKitChars,
             paddleOcrMs = paddleMs,
             paddleCharsRead = paddleChars,
+            paddleExecutionProvider = paddleEp,
             cpuScore = cpuScore,
             activeLlmModelName = llmName,
-            activeLlmBackend = llmBackend,
-            activeLlmMs = llmMs,
-            activeLlmError = llmErr
+            activeLlmNpuStatus = llmNpuStatus,
+            activeLlmBackend = winner?.backendLabel,
+            activeLlmMs = winner?.wallMs,
+            activeLlmError = if (winner == null) backendResults.firstOrNull()?.error else null,
+            backendResults = backendResults
         )
     }
 
     private fun runCpuMicroBenchmark(): Int {
-        // Kernel ligero de producto escalar (~100-200 ms en ARM64 moderno)
         val size = 256
         val a = FloatArray(size) { ((it * 31) % 97) / 97f }
         val b = FloatArray(size) { ((it * 17) % 89) / 89f }
@@ -310,7 +407,6 @@ object DeviceAiBenchmark {
             acc += s * 0.0001f
         }
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000.0).coerceAtLeast(1.0)
-        // Referencia: ~25 ms en gama alta -> ~800 pts; ~80 ms en gama media -> ~450 pts
         val score = (22_000.0 / elapsedMs).roundToInt().coerceIn(100, 1000)
         return if (acc.isNaN()) 100 else score
     }
@@ -352,12 +448,4 @@ object DeviceAiBenchmark {
     }
 
     private fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0
-
-    private const val SAMPLE_BENCHMARK_OCR = """
-MERCADONA S.A. VALENCIA
-13/12/2026 14:20
-1 FUET ESPETEC EXTRA 2,50
-1 PLUMA 4,40
-TOTAL 6,90
-"""
 }

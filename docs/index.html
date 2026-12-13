@@ -189,12 +189,12 @@
     </header>
 
     <section class="hero">
-      <span class="badge">100 % IA en local · Sin servidores propios</span>
+      <span class="badge">v1.4.0 · Doble OCR integrado + IA en local · Sin servidores propios</span>
       <h1>Tus tickets, tus categorías y tu Excel, sin entregar tus datos a terceros.</h1>
       <p class="lead">
-        Céntimo es una app Android nativa que escanea facturas de supermercados y comercios,
-        clasifica cada producto mediante OCR espacial e inteligencia artificial ejecutada dentro de tu teléfono
-        y te permite guardar copias de seguridad en tu propio Google Drive.
+        Céntimo es una app Android nativa que escanea facturas de supermercados, bares, farmacias y gasolineras,
+        clasifica cada producto mediante doble OCR integrado (ML Kit + PaddleOCR v5 ONNX) e inteligencia artificial opcional en tu móvil,
+        y sincroniza tus copias y Excel Pro en tu propio Google Drive.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href="https://github.com/RHerAle/Centimo/releases/latest">Descargar última versión (APK)</a>
@@ -204,12 +204,16 @@
 
     <section class="grid">
       <article class="card">
-        <h3>OCR + IA Multimodal local</h3>
-        <p>Combina Google ML Kit espacial con modelos LiteRT-LM (Gemma 4 / Qwen 3.5) descargables desde Hugging Face y respaldo determinista.</p>
+        <h3>Cascada OCR + IA en 4 capas</h3>
+        <p>ML Kit espacial (~0,2 s) + <strong>PaddleOCR v5 Latin (ONNX integrado en el APK)</strong> y escalado opcional a modelos LiteRT-LM (Gemma 4 / Qwen 3.5) desde Hugging Face.</p>
       </article>
       <article class="card">
-        <h3>Reglas que aprenden contigo</h3>
-        <p>Corrige cualquier producto en un toque y recuerda la categoría para futuros tickets. Detecta la tienda física real frente a la sede fiscal.</p>
+        <h3>Benchmark IA y recomendador</h3>
+        <p>Mide RAM, CPU, ML Kit, PaddleOCR v5 y tu modelo activo directamente en el teléfono para recomendarte la configuración óptima en un toque.</p>
+      </article>
+      <article class="card">
+        <h3>Mi diccionario personal</h3>
+        <p>Enséñale abreviaturas propias de tus tickets (alias + categoría), aplícalas a todas tus facturas anteriores y detecta la tienda física frente a la sede fiscal.</p>
       </article>
       <article class="card">
         <h3>Excel .xlsx Pro con 6 hojas</h3>

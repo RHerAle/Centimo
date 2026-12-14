@@ -1,7 +1,7 @@
 package com.rherale.centimo.ai
 
 /**
- * Puente JNI directo hacia `libcentimo_native.so` (llama.cpp + Vulkan GPU + ARM KleidiAI i8mm/dotprod +
+ * Puente JNI directo hacia `libcentimo_native.so` (llama.cpp + ARM KleidiAI i8mm/dotprod +
  * Zero-Prefill KV-Cache Prefix Retention + Prompt-Lookup Self-Speculative Decoding).
  */
 object LlamaCppNative {
@@ -15,19 +15,11 @@ object LlamaCppNative {
         return runCatching { nativeGetCpuFeatures() }.getOrDefault("ARM64")
     }
 
-    fun safeGpuBackendInfo(): String {
-        if (!isAvailable) return ""
-        return runCatching { nativeGetGpuBackendInfo() }.getOrDefault("")
-    }
-
     @JvmStatic
     external fun nativeGetCpuFeatures(): String
 
     @JvmStatic
-    external fun nativeGetGpuBackendInfo(): String
-
-    @JvmStatic
-    external fun nativeLoadModel(modelPath: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Long
+    external fun nativeLoadModel(modelPath: String, nCtx: Int, nThreads: Int): Long
 
     @JvmStatic
     external fun nativeGenerate(

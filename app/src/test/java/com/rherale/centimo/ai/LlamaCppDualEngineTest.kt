@@ -77,7 +77,6 @@ class LlamaCppDualEngineTest {
         assertFalse(LlamaCppNative.isAvailable)
         assertFalse(PaddleOcrNative.isAvailable)
         assertEquals("Nativo no cargado", LlamaCppNative.safeCpuFeatures())
-        assertEquals("", LlamaCppNative.safeGpuBackendInfo())
     }
 
     @Test

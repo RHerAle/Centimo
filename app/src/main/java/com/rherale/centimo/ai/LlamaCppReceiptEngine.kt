@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Motor nativo de inferencia C++ basado en llama.cpp con doble backend (Vulkan GPU + ARM KleidiAI i8mm CPU):
+ * Motor nativo de inferencia C++ basado en llama.cpp + ARM KleidiAI (i8mm/dotprod) con:
  * - Zero-Prefill KV-Cache / Recurrent-State Prefix Retention del system prompt entre tickets.
  * - Prompt-Lookup Self-Speculative Decoding (verificación greedy exacta = 0 % pérdida de precisión).
  * - Cancelación atómica instantánea en C++ y boost ADPF de hilos big-core.
@@ -24,10 +24,7 @@ class LlamaCppReceiptEngine(private val context: Context) {
     private var handlePtr: Long = 0L
 
     private var loadedModelPath: String? = null
-    private var loadedGpuLayers: Int = -1
     private var lastLoadTimeSec: Double = 0.0
-    @Volatile
-    private var vulkanDisabledForSession: Boolean = false
 
     var activeBackendLabel: String = "llama.cpp KleidiAI (en espera)"
         private set
@@ -37,7 +34,6 @@ class LlamaCppReceiptEngine(private val context: Context) {
         private set
 
     fun cpuFeaturesLabel(): String = LlamaCppNative.safeCpuFeatures()
-    fun gpuBackendInfo(): String = LlamaCppNative.safeGpuBackendInfo()
 
     fun cancelActiveInference() {
         val ptr = handlePtr
@@ -50,11 +46,10 @@ class LlamaCppReceiptEngine(private val context: Context) {
         modelFile: File,
         spec: AiModelSpec,
         rawOcrText: String,
-        accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
+        @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
     ): String = runInternal(
         modelFile = modelFile,
         spec = spec,
-        accelerator = accelerator,
         systemPrompt = ReceiptPrompts.SYSTEM_PROMPT,
         userPrompt = ReceiptPrompts.buildUserPrompt(rawOcrText, withVision = false),
         maxTokens = 1536,
@@ -65,12 +60,11 @@ class LlamaCppReceiptEngine(private val context: Context) {
         modelFile: File,
         spec: AiModelSpec,
         userPrompt: String,
-        accelerator: AcceleratorPreference = AcceleratorPreference.AUTO,
+        @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference = AcceleratorPreference.AUTO,
         useSpeculativeLookup: Boolean = true
     ): LlmRunMetrics = runInternal(
         modelFile = modelFile,
         spec = spec,
-        accelerator = accelerator,
         systemPrompt = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
         userPrompt = userPrompt,
         maxTokens = 448,
@@ -81,11 +75,10 @@ class LlamaCppReceiptEngine(private val context: Context) {
         modelFile: File,
         spec: AiModelSpec,
         userPrompt: String,
-        accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
+        @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
     ): LlmRunMetrics = runInternal(
         modelFile = modelFile,
         spec = spec,
-        accelerator = accelerator,
         systemPrompt = ReceiptPrompts.MULTI_ENRICH_SYSTEM_PROMPT,
         userPrompt = userPrompt,
         maxTokens = 768,
@@ -97,11 +90,10 @@ class LlamaCppReceiptEngine(private val context: Context) {
         spec: AiModelSpec,
         systemInstruction: String,
         userPrompt: String,
-        accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
+        @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference = AcceleratorPreference.AUTO
     ): String = runInternal(
         modelFile = modelFile,
         spec = spec,
-        accelerator = accelerator,
         systemPrompt = systemInstruction,
         userPrompt = userPrompt,
         maxTokens = 1024,
@@ -111,7 +103,6 @@ class LlamaCppReceiptEngine(private val context: Context) {
     private suspend fun runInternal(
         modelFile: File,
         spec: AiModelSpec,
-        accelerator: AcceleratorPreference,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
@@ -124,7 +115,7 @@ class LlamaCppReceiptEngine(private val context: Context) {
         }
         mutex.withLock {
             HardwareBoostController.withHighPerformanceBoost(context) {
-                val ptr = ensureLoadedLocked(modelFile, spec, accelerator)
+                val ptr = ensureLoadedLocked(modelFile, spec)
                 val rawJson = LlamaCppNative.nativeGenerate(
                     handlePtr = ptr,
                     systemPrompt = systemPrompt,
@@ -132,41 +123,11 @@ class LlamaCppReceiptEngine(private val context: Context) {
                     maxTokens = maxTokens,
                     useSpeculativeLookup = useSpeculativeLookup
                 )
-                val parsed = try {
-                    parseNativeResultJson(
-                        rawJson = rawJson,
-                        backendLabel = activeBackendLabel,
-                        initTimeSec = lastLoadTimeSec
-                    )
-                } catch (e: IllegalStateException) {
-                    val isVulkanCrash = loadedGpuLayers > 0 && (
-                        e.message?.contains("DeviceLost", ignoreCase = true) == true ||
-                            e.message?.contains("vk::", ignoreCase = true) == true ||
-                            e.message?.contains("Vulkan", ignoreCase = true) == true
-                        )
-                    if (isVulkanCrash && accelerator == AcceleratorPreference.AUTO) {
-                        vulkanDisabledForSession = true
-                        releaseLocked()
-                        val cpuPtr = ensureLoadedLocked(modelFile, spec, AcceleratorPreference.CPU)
-                        val retryJson = LlamaCppNative.nativeGenerate(
-                            handlePtr = cpuPtr,
-                            systemPrompt = systemPrompt,
-                            userPrompt = userPrompt,
-                            maxTokens = maxTokens,
-                            useSpeculativeLookup = useSpeculativeLookup
-                        )
-                        parseNativeResultJson(
-                            rawJson = retryJson,
-                            backendLabel = activeBackendLabel,
-                            initTimeSec = lastLoadTimeSec
-                        )
-                    } else {
-                        if (isVulkanCrash) {
-                            releaseLocked()
-                        }
-                        throw e
-                    }
-                }
+                val parsed = parseNativeResultJson(
+                    rawJson = rawJson,
+                    backendLabel = activeBackendLabel,
+                    initTimeSec = lastLoadTimeSec
+                )
                 lastLoadTimeSec = 0.0
                 lastMetrics = parsed
                 lastError = null
@@ -175,42 +136,20 @@ class LlamaCppReceiptEngine(private val context: Context) {
         }
     }
 
-    private fun ensureLoadedLocked(
-        modelFile: File,
-        spec: AiModelSpec,
-        accelerator: AcceleratorPreference
-    ): Long {
+    private fun ensureLoadedLocked(modelFile: File, spec: AiModelSpec): Long {
         val path = modelFile.absolutePath
-        val gpuInfo = LlamaCppNative.safeGpuBackendInfo()
-        val wantGpu = accelerator != AcceleratorPreference.CPU &&
-            gpuInfo.isNotBlank() &&
-            !(accelerator == AcceleratorPreference.AUTO && vulkanDisabledForSession)
-        val desiredGpuLayers = if (wantGpu) 99 else 0
-
-        if (handlePtr != 0L && loadedModelPath == path && loadedGpuLayers == desiredGpuLayers) {
+        if (handlePtr != 0L && loadedModelPath == path) {
             return handlePtr
         }
         releaseLocked()
 
         val threads = LiteRtLmReceiptEngine.optimalBigCoreThreads(Runtime.getRuntime().availableProcessors())
         val t0 = System.nanoTime()
-        var actualGpuLayers = desiredGpuLayers
-        var ptr = LlamaCppNative.nativeLoadModel(
+        val ptr = LlamaCppNative.nativeLoadModel(
             modelPath = path,
             nCtx = 3072,
-            nThreads = threads,
-            nGpuLayers = desiredGpuLayers
+            nThreads = threads
         )
-        if (ptr == 0L && desiredGpuLayers > 0) {
-            // Fallback seguro a ARM KleidiAI CPU si Vulkan no acepta el modelo en este dispositivo
-            actualGpuLayers = 0
-            ptr = LlamaCppNative.nativeLoadModel(
-                modelPath = path,
-                nCtx = 3072,
-                nThreads = threads,
-                nGpuLayers = 0
-            )
-        }
         if (ptr == 0L) {
             val msg = "No se pudo cargar modelo GGUF (${spec.displayName})"
             lastError = msg
@@ -219,20 +158,13 @@ class LlamaCppReceiptEngine(private val context: Context) {
         lastLoadTimeSec = (System.nanoTime() - t0) / 1_000_000_000.0
         handlePtr = ptr
         loadedModelPath = path
-        loadedGpuLayers = actualGpuLayers
-
-        activeBackendLabel = if (actualGpuLayers > 0) {
-            val shortGpu = gpuInfo.replace("Vulkan", "", ignoreCase = true).trim().take(20)
-            if (shortGpu.isNotBlank()) "llama.cpp Vulkan ($shortGpu)" else "llama.cpp Vulkan GPU"
-        } else {
-            val feat = LlamaCppNative.safeCpuFeatures()
-            val tag = when {
-                feat.contains("I8MM") && feat.contains("KleidiAI") -> "KleidiAI i8mm"
-                feat.contains("KleidiAI") -> "KleidiAI"
-                else -> "ARM64"
-            }
-            "llama.cpp $tag (${threads}h)"
+        val feat = LlamaCppNative.safeCpuFeatures()
+        val tag = when {
+            feat.contains("I8MM") && feat.contains("KleidiAI") -> "KleidiAI i8mm"
+            feat.contains("KleidiAI") -> "KleidiAI"
+            else -> "ARM64"
         }
+        activeBackendLabel = "llama.cpp $tag (${threads}h)"
         lastError = null
         return ptr
     }
@@ -250,7 +182,6 @@ class LlamaCppReceiptEngine(private val context: Context) {
         }
         handlePtr = 0L
         loadedModelPath = null
-        loadedGpuLayers = -1
         activeBackendLabel = "llama.cpp KleidiAI (en espera)"
     }
 

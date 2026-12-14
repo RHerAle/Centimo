@@ -1,7 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
 #include <llama.h>
-#include <ggml-backend.h>
 #include <ggml-cpu.h>
 #if defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
@@ -260,37 +259,8 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGetCpuFeatures(JNIEnv * env, jc
 #ifdef GGML_USE_CPU_REPACK
     feat += "Repack ";
 #endif
-#ifdef GGML_USE_VULKAN
-    feat += "Vulkan ";
-#endif
     if (!feat.empty() && feat.back() == ' ') feat.pop_back();
     return env->NewStringUTF(feat.c_str());
-}
-
-JNIEXPORT jstring JNICALL
-Java_com_rherale_centimo_ai_LlamaCppNative_nativeGetGpuBackendInfo(JNIEnv * env, jclass) {
-    try {
-        std::call_once(g_backend_once, []() {
-            llama_backend_init();
-        });
-        const size_t n = ggml_backend_dev_count();
-        for (size_t i = 0; i < n; ++i) {
-            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-            if (!dev) continue;
-            const auto type = ggml_backend_dev_type(dev);
-            if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-                const char * desc = ggml_backend_dev_description(dev);
-                const char * name = ggml_backend_dev_name(dev);
-                std::string label = desc && desc[0] ? std::string(desc) : (name ? std::string(name) : "Vulkan GPU");
-                return env->NewStringUTF(label.c_str());
-            }
-        }
-    } catch (const std::exception & e) {
-        LOGE("Excepción detectando GPU Vulkan: %s", e.what());
-    } catch (...) {
-        LOGE("Excepción desconocida detectando GPU Vulkan");
-    }
-    return env->NewStringUTF("");
 }
 
 JNIEXPORT jlong JNICALL
@@ -299,8 +269,7 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
     jclass,
     jstring jModelPath,
     jint nCtx,
-    jint nThreads,
-    jint nGpuLayers
+    jint nThreads
 ) {
     try {
         std::call_once(g_backend_once, []() {
@@ -311,9 +280,8 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
         std::string model_path(path_c ? path_c : "");
         env->ReleaseStringUTFChars(jModelPath, path_c);
 
-        const int32_t gpu_layers = std::max<int32_t>(0, nGpuLayers);
         llama_model_params mparams = llama_model_default_params();
-        mparams.n_gpu_layers = gpu_layers;
+        mparams.n_gpu_layers = 0;
 
         llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
         if (!model) {
@@ -323,30 +291,19 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
 
         llama_context_params cparams = llama_context_default_params();
         cparams.n_ctx = std::max<int32_t>(1024, nCtx);
+        cparams.n_batch = 512;
+        cparams.n_ubatch = 256;
         cparams.n_threads = std::max<int32_t>(1, nThreads);
         cparams.n_threads_batch = std::max<int32_t>(1, nThreads);
-        if (gpu_layers > 0) {
-            // Perfil estable para Vulkan móvil (Mali/Immortalis/Adreno):
-            // lotes cortos (n_ubatch=64) para no disparar el watchdog TDR (VK_ERROR_DEVICE_LOST)
-            // y KV-cache F16 estándar sin shaders Flash-Attention experimentales en móvil.
-            cparams.n_batch = 128;
-            cparams.n_ubatch = 64;
-            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-            cparams.type_k = GGML_TYPE_F16;
-            cparams.type_v = GGML_TYPE_F16;
-        } else {
-            cparams.n_batch = 512;
-            cparams.n_ubatch = 256;
-            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-            cparams.type_k = GGML_TYPE_Q8_0;
-            cparams.type_v = GGML_TYPE_Q8_0;
-        }
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
 
         llama_context * ctx = llama_init_from_model(model, cparams);
         if (!ctx) {
             cparams.type_k = GGML_TYPE_F16;
             cparams.type_v = GGML_TYPE_F16;
-            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
             ctx = llama_init_from_model(model, cparams);
         }
         if (!ctx) {
@@ -362,8 +319,8 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeLoadModel(
         h->n_ctx = cparams.n_ctx;
         h->n_threads = cparams.n_threads;
         h->is_hybrid_or_recurrent = llama_model_is_hybrid(model) || llama_model_is_recurrent(model);
-        LOGI("Modelo GGUF cargado con éxito (ctx=%d, threads=%d, gpu_layers=%d, hybrid=%d)",
-             h->n_ctx, h->n_threads, gpu_layers, h->is_hybrid_or_recurrent ? 1 : 0);
+        LOGI("Modelo GGUF cargado con éxito (ctx=%d, threads=%d, hybrid=%d)",
+             h->n_ctx, h->n_threads, h->is_hybrid_or_recurrent ? 1 : 0);
         return reinterpret_cast<jlong>(h);
     } catch (const std::exception & e) {
         LOGE("Excepción C++ cargando GGUF: %s", e.what());
@@ -450,7 +407,7 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
         llama_memory_clear(mem, true);
         h->cached_sys_state.clear();
         h->cached_sys_tokens = tokenize_text(h->vocab, prefix_text, true, true);
-        if (!decode_chunked(h->ctx, h->cached_sys_tokens, 0, 64, false, h->cancel_flag)) {
+        if (!decode_chunked(h->ctx, h->cached_sys_tokens, 0, 256, false, h->cancel_flag)) {
             h->cached_sys_key.clear();
             h->cached_sys_tokens.clear();
             return env->NewStringUTF("{\"error\":\"Prefill del sistema cancelado o fallido\"}");
@@ -477,7 +434,7 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
         return env->NewStringUTF("{\"error\":\"Ticket demasiado largo para la ventana de contexto\"}");
     }
 
-    if (!decode_chunked(h->ctx, suffix_tokens, sys_len, 64, true, h->cancel_flag)) {
+    if (!decode_chunked(h->ctx, suffix_tokens, sys_len, 256, true, h->cancel_flag)) {
         return env->NewStringUTF("{\"error\":\"Prefill del ticket cancelado o fallido\"}");
     }
     prefill_tokens_run += static_cast<int32_t>(suffix_tokens.size());

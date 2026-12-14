@@ -802,12 +802,6 @@ fun SettingsAiDriveScreen(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
-                                if (report.nativeGpuBackend.isNotBlank()) {
-                                    Text(
-                                        "• GPU Vulkan nativa: ${report.nativeGpuBackend}",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
                                 if (report.thermalStart.isNotBlank()) {
                                     val thermalLine = if (report.thermalEnd.isNotBlank() && report.thermalEnd != report.thermalStart) {
                                         "• Estado térmico: ${report.thermalStart} → ${report.thermalEnd}"

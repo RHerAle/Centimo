@@ -16,10 +16,15 @@ android {
         applicationId = "com.rherale.centimo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.7.4"
+        versionCode = 22
+        versionName = "1.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    androidResources {
+        // ponytail: drop ~60 unused Play Services / AndroidX locales from resources.arsc
+        localeFilters += listOf("es", "en")
     }
 
     signingConfigs {
@@ -82,8 +87,16 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // ponytail: DEFLATE-compress native .so libs inside APK (-45 MB download; extracted at install)
+            useLegacyPackaging = true
+        }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/DebugProbesKt.bin",
+                "/kotlin-tooling-metadata.json"
+            )
         }
     }
 
@@ -103,10 +116,10 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.compose.material.icons.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.tooling.preview)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     implementation(libs.androidx.exifinterface)

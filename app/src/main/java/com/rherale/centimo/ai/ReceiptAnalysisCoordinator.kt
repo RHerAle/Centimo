@@ -105,15 +105,14 @@ class ReceiptAnalysisCoordinator(
         var usedPaddleOcr = false
 
         val paddle = paddleOcrEngine
-        val shouldRunPaddle = enablePaddleOcrFallback &&
+        if (enablePaddleOcrFallback &&
             cachedOcrText.isNullOrBlank() &&
             paddle != null &&
             paddle.isBundledAvailable &&
             (mlKitDeterministic.needsReview || mlKitText.isBlank())
-
-        if (shouldRunPaddle) {
+        ) {
             val paddleText = try {
-                paddle!!.recognizeFile(imageFile)
+                paddle.recognizeFile(imageFile)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {

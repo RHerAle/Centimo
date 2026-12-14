@@ -1,6 +1,7 @@
 package com.rherale.centimo.drive
 
 import com.rherale.centimo.data.BackupMergeEngine
+import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
 import com.rherale.centimo.domain.Receipt
@@ -38,13 +39,7 @@ class AppsScriptDriveSyncManager(
     private val exporter: LocalShareExporter
 ) {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client = CentimoHttp.withTimeouts(connectSec = 30, readSec = 90, writeSec = 90)
 
     fun syncAll(webAppUrl: String, secretToken: String, syncPhotos: Boolean = true): Flow<SyncProgress> = flow {
         val cleanUrl = webAppUrl.trim()

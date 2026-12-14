@@ -1,8 +1,46 @@
 package com.rherale.centimo.ai
 
+import androidx.compose.material.icons.Icons
 import com.rherale.centimo.domain.AcceleratorPreference
 import com.rherale.centimo.domain.AiEngineRuntime
 import com.rherale.centimo.domain.AiModelCatalog
+import com.rherale.centimo.ui.theme.AccountBalanceWallet
+import com.rherale.centimo.ui.theme.AutoAwesome
+import com.rherale.centimo.ui.theme.Book
+import com.rherale.centimo.ui.theme.CameraAlt
+import com.rherale.centimo.ui.theme.CloudDone
+import com.rherale.centimo.ui.theme.CloudOff
+import com.rherale.centimo.ui.theme.CloudSync
+import com.rherale.centimo.ui.theme.ContentCopy
+import com.rherale.centimo.ui.theme.DeleteOutline
+import com.rherale.centimo.ui.theme.DeleteSweep
+import com.rherale.centimo.ui.theme.DocumentScanner
+import com.rherale.centimo.ui.theme.Download
+import com.rherale.centimo.ui.theme.Eco
+import com.rherale.centimo.ui.theme.EditNote
+import com.rherale.centimo.ui.theme.ExpandLess
+import com.rherale.centimo.ui.theme.ExpandMore
+import com.rherale.centimo.ui.theme.FolderOpen
+import com.rherale.centimo.ui.theme.FolderZip
+import com.rherale.centimo.ui.theme.Group
+import com.rherale.centimo.ui.theme.ImageSearch
+import com.rherale.centimo.ui.theme.Map
+import com.rherale.centimo.ui.theme.OpenInBrowser
+import com.rherale.centimo.ui.theme.PhotoLibrary
+import com.rherale.centimo.ui.theme.PictureAsPdf
+import com.rherale.centimo.ui.theme.PieChart
+import com.rherale.centimo.ui.theme.QrCodeScanner
+import com.rherale.centimo.ui.theme.ReceiptLong
+import com.rherale.centimo.ui.theme.SaveAlt
+import com.rherale.centimo.ui.theme.Speed
+import com.rherale.centimo.ui.theme.SwapHoriz
+import com.rherale.centimo.ui.theme.Sync
+import com.rherale.centimo.ui.theme.SystemUpdate
+import com.rherale.centimo.ui.theme.TableView
+import com.rherale.centimo.ui.theme.TrendingDown
+import com.rherale.centimo.ui.theme.TrendingUp
+import com.rherale.centimo.ui.theme.WarningAmber
+import com.rherale.centimo.ui.theme.ZoomIn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -132,5 +170,57 @@ class LlamaCppDualEngineTest {
         // Catalog targets official v0200 export while keeping legacy filename for seamless CPU fallback/cleanup
         assertEquals("Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm", qwen.fileName)
         assertTrue(qwen.legacyFileNames.contains("Qwen3.5-4B_mixed_int4.litertlm"))
+    }
+
+    @Test
+    fun `all 37 inlined CentimoIcons parse cleanly into non-empty 24x24 ImageVectors`() {
+        val allIcons = listOf(
+            Icons.Outlined.AccountBalanceWallet,
+            Icons.Outlined.AutoAwesome,
+            Icons.Outlined.Book,
+            Icons.Outlined.CameraAlt,
+            Icons.Outlined.CloudDone,
+            Icons.Outlined.CloudOff,
+            Icons.Outlined.CloudSync,
+            Icons.Outlined.ContentCopy,
+            Icons.Outlined.DeleteOutline,
+            Icons.Outlined.DeleteSweep,
+            Icons.Outlined.DocumentScanner,
+            Icons.Outlined.Download,
+            Icons.Outlined.Eco,
+            Icons.Outlined.EditNote,
+            Icons.Outlined.ExpandLess,
+            Icons.Outlined.ExpandMore,
+            Icons.Outlined.FolderOpen,
+            Icons.Outlined.FolderZip,
+            Icons.Outlined.Group,
+            Icons.Outlined.ImageSearch,
+            Icons.Outlined.Map,
+            Icons.Outlined.OpenInBrowser,
+            Icons.Outlined.PhotoLibrary,
+            Icons.Outlined.PictureAsPdf,
+            Icons.Outlined.PieChart,
+            Icons.Outlined.QrCodeScanner,
+            Icons.Outlined.SaveAlt,
+            Icons.Outlined.Speed,
+            Icons.Outlined.SwapHoriz,
+            Icons.Outlined.Sync,
+            Icons.Outlined.SystemUpdate,
+            Icons.Outlined.TableView,
+            Icons.Outlined.WarningAmber,
+            Icons.Outlined.ZoomIn,
+            Icons.AutoMirrored.Outlined.ReceiptLong,
+            Icons.AutoMirrored.Outlined.TrendingDown,
+            Icons.AutoMirrored.Outlined.TrendingUp
+        )
+        assertEquals(37, allIcons.size)
+        for (icon in allIcons) {
+            assertEquals(24f, icon.viewportWidth, 0.001f)
+            assertEquals(24f, icon.viewportHeight, 0.001f)
+            assertTrue("Icon ${icon.name} should contain vector nodes", icon.root.size > 0)
+        }
+        assertTrue(Icons.AutoMirrored.Outlined.ReceiptLong.autoMirror)
+        assertTrue(Icons.AutoMirrored.Outlined.TrendingUp.autoMirror)
+        assertTrue(Icons.AutoMirrored.Outlined.TrendingDown.autoMirror)
     }
 }

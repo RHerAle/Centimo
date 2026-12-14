@@ -2,6 +2,7 @@ package com.rherale.centimo.ai
 
 import android.content.Context
 import android.net.Uri
+import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
 import com.rherale.centimo.domain.DownloadState
@@ -14,20 +15,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 
 class ModelDownloadManager(private val context: Context) {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client = CentimoHttp.withTimeouts(connectSec = 30, readSec = 120)
 
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
 

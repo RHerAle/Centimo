@@ -87,7 +87,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
      * - Si el proceso murió nativamente durante una inicialización GPU previa para este archivo,
      *   lo detecta al arrancar, purga su caché OpenCL y lo fija a CPU automáticamente.
      */
-    fun shouldSkipGpu(modelFile: File, @Suppress("UNUSED_PARAMETER") spec: AiModelSpec): Boolean {
+    fun shouldSkipGpu(modelFile: File): Boolean {
         val name = modelFile.name
         if (isKnownGpuIncompatibleFile(name)) return true
         val prefs = gpuGuardPrefs ?: return false
@@ -339,7 +339,7 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         allowSpeculative: Boolean = true
     ): Engine {
         val needVision = requireVision && spec.supportsVision
-        val gpuBlocked = shouldSkipGpu(modelFile, spec)
+        val gpuBlocked = shouldSkipGpu(modelFile)
         val effectiveAccelerator = if (gpuBlocked && accelerator != AcceleratorPreference.CPU) {
             AcceleratorPreference.CPU
         } else {

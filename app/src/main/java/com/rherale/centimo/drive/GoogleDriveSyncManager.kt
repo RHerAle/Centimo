@@ -1,6 +1,7 @@
 package com.rherale.centimo.drive
 
 import com.rherale.centimo.data.BackupMergeEngine
+import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.data.SettingsStore
 import com.rherale.centimo.domain.Receipt
@@ -29,7 +30,7 @@ class GoogleDriveSyncManager(
     private val repository: ReceiptRepository,
     private val settingsStore: SettingsStore,
     private val exporter: LocalShareExporter,
-    private val client: OkHttpClient = defaultHttpClient()
+    private val client: OkHttpClient = CentimoHttp.base
 ) {
 
     fun syncAll(accessToken: String, syncPhotos: Boolean = true): Flow<SyncProgress> = flow {
@@ -394,11 +395,5 @@ class GoogleDriveSyncManager(
         const val BACKUP_FILE_NAME = "Centimo_Backup.json"
         const val EXCEL_FILE_NAME = "Centimo_Gastos.xlsx"
         private const val MIME_JSON = "application/json"
-
-        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(90, TimeUnit.SECONDS)
-            .build()
     }
 }

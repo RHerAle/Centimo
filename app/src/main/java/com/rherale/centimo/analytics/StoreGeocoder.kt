@@ -5,6 +5,7 @@ import android.location.Address
 import android.location.Geocoder
 import android.os.Build
 import com.rherale.centimo.BuildConfig
+import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.data.ReceiptRepository
 import com.rherale.centimo.domain.GeocodedStoreLocation
 import com.rherale.centimo.domain.Receipt
@@ -17,7 +18,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import java.net.URLEncoder
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
@@ -27,10 +27,7 @@ import kotlin.coroutines.resume
 class StoreGeocoder(
     private val context: Context,
     private val repository: ReceiptRepository,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = CentimoHttp.withTimeouts(connectSec = 12, readSec = 15)
 ) {
 
     suspend fun geocodeMissingStores(receipts: List<Receipt>): Int = withContext(Dispatchers.IO) {

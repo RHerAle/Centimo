@@ -33,8 +33,6 @@ class LlamaCppReceiptEngine(private val context: Context) {
     var lastMetrics: LlmRunMetrics? = null
         private set
 
-    fun cpuFeaturesLabel(): String = LlamaCppNative.safeCpuFeatures()
-
     fun cancelActiveInference() {
         val ptr = handlePtr
         if (ptr != 0L && LlamaCppNative.isAvailable) {

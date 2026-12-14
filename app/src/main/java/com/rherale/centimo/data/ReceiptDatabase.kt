@@ -848,9 +848,6 @@ class ReceiptDatabase(context: Context) :
         private const val DB_NAME = "centimo.db"
         private const val DB_VERSION = 5
 
-        private val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        }
+        private val json = CentimoJson
     }
 }

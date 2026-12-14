@@ -5,12 +5,12 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Eco
+import com.rherale.centimo.ui.theme.ReceiptLong
+import com.rherale.centimo.ui.theme.AutoAwesome
+import com.rherale.centimo.ui.theme.Eco
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material.icons.outlined.QrCodeScanner
+import com.rherale.centimo.ui.theme.PieChart
+import com.rherale.centimo.ui.theme.QrCodeScanner
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme

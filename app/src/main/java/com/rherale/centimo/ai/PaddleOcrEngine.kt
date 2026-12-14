@@ -5,13 +5,10 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
-import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,7 +60,7 @@ class PaddleOcrEngine(private val context: Context) {
     }
 
     suspend fun recognizeFile(imageFile: File): String = withContext(Dispatchers.Default) {
-        val bitmap = decodeOrientedBitmap(imageFile, maxDimension = 2200) ?: return@withContext ""
+        val bitmap = MlKitOcrEngine.decodeOrientedBitmap(imageFile, maxDimension = 2200) ?: return@withContext ""
         try {
             // Evitamos estirar contraste de forma agresiva: en tickets bien iluminados
             // recortaba trazos finos (r, i, o, z) y generaba erratas ortográficas.
@@ -350,48 +347,6 @@ class PaddleOcrEngine(private val context: Context) {
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
         return out
-    }
-
-    private fun decodeOrientedBitmap(file: File, maxDimension: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-        val rawW = boundsOpts.outWidth
-        val rawH = boundsOpts.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
-
-        var sampleSize = 1
-        val maxSide = max(rawW, rawH)
-        while (maxSide / sampleSize > maxDimension * 2) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
-
-        val exif = runCatching { ExifInterface(file.absolutePath) }.getOrNull()
-        val orientation = exif?.getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL
-        ) ?: ExifInterface.ORIENTATION_NORMAL
-
-        val rotationDegrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
-        }
-
-        val currentMax = max(decoded.width, decoded.height)
-        val scale = if (currentMax > maxDimension) maxDimension.toFloat() / currentMax else 1f
-        if (rotationDegrees == 0f && scale == 1f) return decoded
-
-        val matrix = Matrix().apply {
-            if (scale != 1f) postScale(scale, scale)
-            if (rotationDegrees != 0f) postRotate(rotationDegrees)
-        }
-        val transformed = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (transformed !== decoded) decoded.recycle()
-        return transformed
     }
 
     companion object {

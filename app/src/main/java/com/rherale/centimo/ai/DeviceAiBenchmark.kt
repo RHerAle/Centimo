@@ -400,7 +400,7 @@ object DeviceAiBenchmark {
             } else {
                 val npuBrand = aiEngine.inspectModelNpuBrand(modelFile)
                 val allowSpecForModel = LiteRtLmReceiptEngine.supportsSpeculativeDecoding(activeSpec)
-                val gpuBlocked = aiEngine.shouldSkipGpu(modelFile, activeSpec)
+                val gpuBlocked = aiEngine.shouldSkipGpu(modelFile)
                 llmNpuStatus = if (gpuBlocked) {
                     "$npuBrand · GPU omitida (CPU seguro)"
                 } else {
@@ -424,9 +424,13 @@ object DeviceAiBenchmark {
                 var addedNoSpecControl = false
                 while (idx < backendsToTest.size) {
                     val (acc, label, allowSpec) = backendsToTest[idx++]
+                    // La primera compilación en frío de shaders OpenCL (p. ej. Qwen 3.5 v0200)
+                    // puede tardar >45 s; damos 90 s a GPU para que cachee en litert_cache sin
+                    // dejar el mutex bloqueado para la prueba siguiente.
+                    val timeoutMs = if (acc == AcceleratorPreference.GPU) 90_000L else 60_000L
                     onStep("Probando ${activeSpec.displayName} en $label...")
                     val t0 = System.currentTimeMillis()
-                    val res = withTimeoutOrNull(45_000L) {
+                    val res = withTimeoutOrNull(timeoutMs) {
                         runCatching {
                             aiEngine.enrichItemsFast(
                                 modelFile = modelFile,
@@ -445,7 +449,7 @@ object DeviceAiBenchmark {
                                 accelerator = acc,
                                 backendLabel = label,
                                 wallMs = elapsed,
-                                error = "Timeout >45 s"
+                                error = "Timeout >${timeoutMs / 1000L} s"
                             )
                         }
                         res.isSuccess -> {

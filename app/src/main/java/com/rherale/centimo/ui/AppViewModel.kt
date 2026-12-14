@@ -1484,13 +1484,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setDriveSyncMode(mode) }
     }
 
-    fun saveDriveBridgeConfig(url: String, token: String) {
-        viewModelScope.launch {
-            settingsStore.setDriveBridgeConfig(url, token)
-            _statusMessage.value = "Configuración del puente Drive guardada."
-        }
-    }
-
     fun setAutoFreeSyncedPhotos(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setAutoFreeSyncedPhotos(enabled) }
     }

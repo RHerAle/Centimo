@@ -1,6 +1,7 @@
 package com.rherale.centimo.nutrition
 
 import com.rherale.centimo.BuildConfig
+import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.domain.DietaryFoodGroup
 import com.rherale.centimo.domain.ExpenseCategory
 import com.rherale.centimo.domain.HealthierAlternative
@@ -18,7 +19,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 data class OffProductDetail(
     val candidate: OffProductCandidate,
@@ -26,7 +26,7 @@ data class OffProductDetail(
 )
 
 class OpenFoodFactsClient(
-    private val client: OkHttpClient = defaultHttpClient(),
+    private val client: OkHttpClient = CentimoHttp.withTimeouts(connectSec = 15, readSec = 25),
     private val searchUrl: String = "https://search.openfoodfacts.org/search",
     private val legacySearchUrl: String = "https://es.openfoodfacts.org/cgi/search.pl",
     private val productBaseUrl: String = "https://world.openfoodfacts.org/api/v2/product",
@@ -306,10 +306,5 @@ class OpenFoodFactsClient(
         private const val SEARCH_FIELDS =
             "code,product_name,product_name_es,brands,stores,nutriscore_grade,nutriscore_score,nova_group,additives_tags,ecoscore_grade,labels_tags,categories_tags,image_small_url"
         private const val DETAIL_FIELDS = "$SEARCH_FIELDS,nutriments"
-
-        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .build()
     }
 }

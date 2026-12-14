@@ -19,10 +19,7 @@ import kotlinx.serialization.json.Json
  */
 object BackupMergeEngine {
 
-    val json: Json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    val json: Json = CentimoJson
 
     fun encodeSnapshot(snapshot: CentimoBackupSnapshot): String =
         json.encodeToString(CentimoBackupSnapshot.serializer(), snapshot)

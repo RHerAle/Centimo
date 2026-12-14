@@ -205,7 +205,8 @@ data class AiModelSpec(
     val ramEstimateGb: Float,
     val supportsVision: Boolean,
     val isRecommended: Boolean = false,
-    val runtime: AiEngineRuntime = AiEngineRuntime.LITERT_LM
+    val runtime: AiEngineRuntime = AiEngineRuntime.LITERT_LM,
+    val legacyFileNames: List<String> = emptyList()
 ) {
     val sizeGbLabel: String
         get() = String.format(java.util.Locale.US, "%.2f GB", expectedSizeBytes / 1_000_000_000.0)
@@ -229,12 +230,13 @@ object AiModelCatalog {
             id = "qwen-3.5-4b",
             displayName = "Qwen 3.5 4B (Texto INT4)",
             badge = "Rápido · JSON sólido",
-            description = "Excelente comprensión de texto en español y extracción JSON sobre OCR espacial con menor huella de memoria.",
-            fileName = "Qwen3.5-4B_mixed_int4.litertlm",
-            downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4.litertlm",
-            expectedSizeBytes = 2_754_166_784L,
+            description = "Exportación LiteRT-LM 0.20 (GPU composite) con excelente comprensión en español y extracción JSON sobre OCR espacial.",
+            fileName = "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm",
+            expectedSizeBytes = 2_698_231_808L,
             ramEstimateGb = 3.0f,
-            supportsVision = false
+            supportsVision = false,
+            legacyFileNames = listOf("Qwen3.5-4B_mixed_int4.litertlm")
         ),
         AiModelSpec(
             id = "gemma-4-e2b",

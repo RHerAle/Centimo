@@ -38,20 +38,30 @@ class ModelDownloadManager(private val context: Context) {
 
     fun modelFile(spec: AiModelSpec): File = File(modelsDir, spec.fileName)
 
-    fun isModelDownloaded(spec: AiModelSpec): Boolean {
-        val f = modelFile(spec)
-        return f.exists() && f.length() > 100_000_000L
+    private fun existingFileFor(spec: AiModelSpec): File? {
+        val primary = modelFile(spec)
+        if (primary.exists() && primary.length() > 100_000_000L) return primary
+        for (legacyName in spec.legacyFileNames) {
+            val legacy = File(modelsDir, legacyName)
+            if (legacy.exists() && legacy.length() > 100_000_000L) return legacy
+        }
+        return null
     }
+
+    fun isModelDownloaded(spec: AiModelSpec): Boolean = existingFileFor(spec) != null
 
     fun downloadedFileFor(modelId: String): File? {
         val spec = AiModelCatalog.byId(modelId)
-        val f = modelFile(spec)
-        return if (f.exists() && f.length() > 100_000_000L) f else null
+        return existingFileFor(spec)
     }
 
     fun deleteModel(spec: AiModelSpec) {
         modelFile(spec).delete()
         File(modelsDir, "${spec.fileName}.part").delete()
+        for (legacyName in spec.legacyFileNames) {
+            File(modelsDir, legacyName).delete()
+            File(modelsDir, "$legacyName.part").delete()
+        }
     }
 
     fun cancelDownload() {
@@ -136,6 +146,10 @@ class ModelDownloadManager(private val context: Context) {
                     if (!part.renameTo(target)) {
                         part.copyTo(target, overwrite = true)
                         part.delete()
+                    }
+                    for (legacyName in spec.legacyFileNames) {
+                        File(modelsDir, legacyName).delete()
+                        File(modelsDir, "$legacyName.part").delete()
                     }
 
                     _downloadState.value = DownloadState()

@@ -111,4 +111,26 @@ class LlamaCppDualEngineTest {
         val winner = DeviceAiBenchmark.pickFastestBackend(listOf(fastTruncated, completeVerified))
         assertEquals("GPU FP16 (sin Spec)", winner?.backendLabel)
     }
+
+    @Test
+    fun `LiteRtLm GPU safety guards protect legacy Qwen 3_5 4B files and disable Speculative on Qwen`() {
+        val gemma = AiModelCatalog.byId("gemma-4-e4b")
+        val qwen = AiModelCatalog.byId("qwen-3.5-4b")
+
+        assertTrue(LiteRtLmReceiptEngine.supportsSpeculativeDecoding(gemma))
+        assertFalse(LiteRtLmReceiptEngine.supportsSpeculativeDecoding(qwen))
+
+        assertTrue(LiteRtLmReceiptEngine.prefersFloat16Activations(gemma))
+        assertFalse(LiteRtLmReceiptEngine.prefersFloat16Activations(qwen))
+
+        // Legacy pre-0.20 Qwen 3.5 4B files abort in libLiteRtClGlAccelerator.so on Android LiteRT-LM 0.20.x
+        assertTrue(LiteRtLmReceiptEngine.isKnownGpuIncompatibleFile("Qwen3.5-4B_mixed_int4.litertlm"))
+        assertTrue(LiteRtLmReceiptEngine.isKnownGpuIncompatibleFile("Qwen3.5-4B_mixed_int4_gpu_composite_v0190.litertlm"))
+        assertFalse(LiteRtLmReceiptEngine.isKnownGpuIncompatibleFile("Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm"))
+        assertFalse(LiteRtLmReceiptEngine.isKnownGpuIncompatibleFile("gemma-4-E4B-it.litertlm"))
+
+        // Catalog targets official v0200 export while keeping legacy filename for seamless CPU fallback/cleanup
+        assertEquals("Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm", qwen.fileName)
+        assertTrue(qwen.legacyFileNames.contains("Qwen3.5-4B_mixed_int4.litertlm"))
+    }
 }

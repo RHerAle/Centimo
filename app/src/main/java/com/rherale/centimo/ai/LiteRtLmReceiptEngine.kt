@@ -73,6 +73,43 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         File(context.filesDir, "litert_cache").apply { mkdirs() }
     }
 
+    private val gpuGuardPrefs by lazy {
+        runCatching { context.getSharedPreferences(GPU_GUARD_PREFS, Context.MODE_PRIVATE) }.getOrNull()
+    }
+
+    private fun modelCacheDir(modelFile: File): File =
+        File(persistentCacheDir, modelFile.nameWithoutExtension).apply { mkdirs() }
+
+    /**
+     * Cortacircuitos persistente contra crashes nativos (`SIGABRT`/`SIGSEGV`) en
+     * `libLiteRtClGlAccelerator.so` durante `LiteRtCreateCompiledModel`:
+     * - Bloquea directamente archivos pre-0.20 incompatibles con GPU en LiteRT-LM 0.20.x.
+     * - Si el proceso murió nativamente durante una inicialización GPU previa para este archivo,
+     *   lo detecta al arrancar, purga su caché OpenCL y lo fija a CPU automáticamente.
+     */
+    fun shouldSkipGpu(modelFile: File, @Suppress("UNUSED_PARAMETER") spec: AiModelSpec): Boolean {
+        val name = modelFile.name
+        if (isKnownGpuIncompatibleFile(name)) return true
+        val prefs = gpuGuardPrefs ?: return false
+        val pendingKey = "gpu_pending_$name"
+        val blacklistKey = "gpu_blacklist_$name"
+        if (prefs.getBoolean(pendingKey, false)) {
+            prefs.edit()
+                .putBoolean(pendingKey, false)
+                .putBoolean(blacklistKey, true)
+                .commit()
+            runCatching { File(persistentCacheDir, modelFile.nameWithoutExtension).deleteRecursively() }
+            return true
+        }
+        return prefs.getBoolean(blacklistKey, false)
+    }
+
+    private fun markGpuInitPending(modelFile: File, pending: Boolean) {
+        runCatching {
+            gpuGuardPrefs?.edit()?.putBoolean("gpu_pending_${modelFile.name}", pending)?.commit()
+        }
+    }
+
     init {
         configureExperimentalFlagsOnce()
     }
@@ -302,7 +339,15 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         allowSpeculative: Boolean = true
     ): Engine {
         val needVision = requireVision && spec.supportsVision
-        val effectiveSpec = allowSpeculative && !speculativeDisabledForSession
+        val gpuBlocked = shouldSkipGpu(modelFile, spec)
+        val effectiveAccelerator = if (gpuBlocked && accelerator != AcceleratorPreference.CPU) {
+            AcceleratorPreference.CPU
+        } else {
+            accelerator
+        }
+        val effectiveSpec = allowSpeculative &&
+            !speculativeDisabledForSession &&
+            supportsSpeculativeDecoding(spec)
         val existing = engine
         val currentKey = loadedKey
         if (existing != null && existing.isInitialized() && currentKey != null &&
@@ -312,14 +357,14 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                 loadedAccelerator = currentKey.accelerator,
                 loadedWithVision = currentKey.withVision,
                 desiredPath = modelFile.absolutePath,
-                desiredAccelerator = accelerator,
+                desiredAccelerator = effectiveAccelerator,
                 needVision = needVision
             )
         ) {
             return existing
         }
 
-        val desired = LoadedKey(modelFile.absolutePath, accelerator, needVision, effectiveSpec)
+        val desired = LoadedKey(modelFile.absolutePath, effectiveAccelerator, needVision, effectiveSpec)
         runCatching { existing?.close() }
         engine = null
         loadedKey = null
@@ -335,11 +380,13 @@ class LiteRtLmReceiptEngine(private val context: Context) {
             val backend: Backend,
             val activationType: ActivationDataType?,
             val speculative: SpeculativeDecodingConfig?,
-            val label: String
+            val label: String,
+            val isGpu: Boolean = false
         )
 
-        // Speculative Decoding ADAPTIVE con lenience=1.0f: cero pérdida de precisión matemática.
-        // Si el modelo/backend no soporta especulación o fue desactivado por truncado, cae al backend estándar.
+        // Speculative Decoding ADAPTIVE con lenience=1.0f solo en modelos Gemma (0% pérdida de precisión).
+        // En arquitecturas híbridas (Qwen 3.5 GatedDeltaNet) se desactiva para evitar fallos en
+        // LiteRtCreateCompiledModel y respetar sus activaciones FP32 declaradas.
         val specAdaptive = if (effectiveSpec) {
             SpeculativeDecodingConfig(
                 mode = SpeculativeDecodingMode.ADAPTIVE,
@@ -348,54 +395,69 @@ class LiteRtLmReceiptEngine(private val context: Context) {
         } else {
             null
         }
+        val preferredAct = preferredActivationType(spec)
+        val actSuffix = if (preferredAct == ActivationDataType.FLOAT16) " FP16" else ""
 
         val attempts = mutableListOf<BackendAttempt>()
-        when (accelerator) {
+        when (effectiveAccelerator) {
             AcceleratorPreference.AUTO -> {
                 if (hasNpuWeights) {
                     if (specAdaptive != null) {
                         attempts += BackendAttempt(
                             Backend.NPU(context.applicationInfo.nativeLibraryDir),
-                            ActivationDataType.FLOAT16,
+                            preferredAct,
                             specAdaptive,
                             "NPU + Spec"
                         )
                     }
                     attempts += BackendAttempt(
                         Backend.NPU(context.applicationInfo.nativeLibraryDir),
-                        ActivationDataType.FLOAT16,
+                        preferredAct,
                         null,
                         "NPU"
                     )
                 }
-                if (specAdaptive != null) {
-                    attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                if (!gpuBlocked) {
+                    if (specAdaptive != null) {
+                        attempts += BackendAttempt(Backend.GPU(), preferredAct, specAdaptive, "GPU$actSuffix + Spec", isGpu = true)
+                    }
+                    attempts += BackendAttempt(Backend.GPU(), preferredAct, null, "GPU$actSuffix", isGpu = true)
+                    if (preferredAct != null) {
+                        attempts += BackendAttempt(Backend.GPU(), null, null, "GPU", isGpu = true)
+                    }
                 }
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
-                attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
                 if (specAdaptive != null) {
-                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), preferredAct, specAdaptive, "CPU$actSuffix (${bigCoreThreads}h) + Spec")
                 }
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), preferredAct, null, "CPU$actSuffix (${bigCoreThreads}h)")
+                if (preferredAct != null) {
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
+                }
             }
             AcceleratorPreference.GPU -> {
-                if (specAdaptive != null) {
-                    attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, specAdaptive, "GPU FP16 + Spec")
+                if (!gpuBlocked) {
+                    if (specAdaptive != null) {
+                        attempts += BackendAttempt(Backend.GPU(), preferredAct, specAdaptive, "GPU$actSuffix + Spec", isGpu = true)
+                    }
+                    attempts += BackendAttempt(Backend.GPU(), preferredAct, null, "GPU$actSuffix", isGpu = true)
+                    if (preferredAct != null) {
+                        attempts += BackendAttempt(Backend.GPU(), null, null, "GPU", isGpu = true)
+                    }
                 }
-                attempts += BackendAttempt(Backend.GPU(), ActivationDataType.FLOAT16, null, "GPU FP16")
-                attempts += BackendAttempt(Backend.GPU(), null, null, "GPU")
                 attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU fallback (${bigCoreThreads}h)")
             }
             AcceleratorPreference.CPU -> {
                 if (specAdaptive != null) {
-                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, specAdaptive, "CPU FP16 (${bigCoreThreads}h) + Spec")
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), preferredAct, specAdaptive, "CPU$actSuffix (${bigCoreThreads}h) + Spec")
                 }
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), ActivationDataType.FLOAT16, null, "CPU FP16 (${bigCoreThreads}h)")
-                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
+                attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), preferredAct, null, "CPU$actSuffix (${bigCoreThreads}h)")
+                if (preferredAct != null) {
+                    attempts += BackendAttempt(Backend.CPU(threadCount = bigCoreThreads), null, null, "CPU (${bigCoreThreads}h)")
+                }
             }
         }
 
+        val cacheDir = modelCacheDir(modelFile)
         var initError: Throwable? = null
         for (attempt in attempts) {
             try {
@@ -405,12 +467,17 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                     backend = attempt.backend,
                     visionBackend = visionBackend,
                     maxNumTokens = 3072,
-                    cacheDir = persistentCacheDir.path,
+                    cacheDir = cacheDir.path,
                     activationDataType = attempt.activationType,
                     speculativeDecodingConfig = attempt.speculative
                 )
+                if (attempt.isGpu) markGpuInitPending(modelFile, true)
                 val newEngine = Engine(config)
-                newEngine.initialize()
+                try {
+                    newEngine.initialize()
+                } finally {
+                    if (attempt.isGpu) markGpuInitPending(modelFile, false)
+                }
                 engine = newEngine
                 loadedKey = desired
                 lastError = null
@@ -429,6 +496,8 @@ class LiteRtLmReceiptEngine(private val context: Context) {
     }
 
     companion object {
+        private const val GPU_GUARD_PREFS = "centimo_litert_guard"
+
         @Volatile
         private var flagsConfigured = false
 
@@ -442,6 +511,35 @@ class LiteRtLmReceiptEngine(private val context: Context) {
                 ExperimentalFlags.enableNeonForNpuGreedySampling = true
                 ExperimentalFlags.useHwCacheUpdateForNpu = true
             }
+        }
+
+        /**
+         * SpeculativeDecodingMode.ADAPTIVE solo está validado para modelos Gemma en LiteRT-LM 0.20.x.
+         * En arquitecturas híbridas (Qwen 3.5 GatedDeltaNet) se mantiene desactivado.
+         */
+        fun supportsSpeculativeDecoding(spec: AiModelSpec): Boolean =
+            spec.id.startsWith("gemma-", ignoreCase = true)
+
+        /**
+         * Gemma 4 rinde al máximo con FLOAT16 sin pérdida de precisión; Qwen 3.5 declara
+         * activaciones FP32 para sus capas GatedDeltaNet (in_proj_a / in_proj_b), por lo que
+         * dejamos `null` para respetar la precisión nativa del grafo.
+         */
+        fun prefersFloat16Activations(spec: AiModelSpec): Boolean =
+            spec.id.startsWith("gemma-", ignoreCase = true)
+
+        fun preferredActivationType(spec: AiModelSpec): ActivationDataType? =
+            if (prefersFloat16Activations(spec)) ActivationDataType.FLOAT16 else null
+
+        /**
+         * Archivos Qwen 3.5 exportados antes de LiteRT-LM 0.20 (`short_conv_step` channels-first o
+         * sin composites GPU) abortan nativamente en `libLiteRtClGlAccelerator.so` al crear el motor
+         * GPU en Android LiteRT-LM 0.20.x. Se ejecutan directamente en CPU sin tocar el compilador OpenCL.
+         */
+        fun isKnownGpuIncompatibleFile(fileName: String): Boolean {
+            val lower = fileName.lowercase()
+            if (!lower.contains("qwen3.5-4b") || !lower.endsWith(".litertlm")) return false
+            return !lower.contains("_v0200")
         }
 
         /**

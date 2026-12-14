@@ -398,12 +398,26 @@ object DeviceAiBenchmark {
                     }
                 }
             } else {
-                llmNpuStatus = aiEngine.inspectModelNpuBrand(modelFile)
+                val npuBrand = aiEngine.inspectModelNpuBrand(modelFile)
+                val allowSpecForModel = LiteRtLmReceiptEngine.supportsSpeculativeDecoding(activeSpec)
+                val gpuBlocked = aiEngine.shouldSkipGpu(modelFile, activeSpec)
+                llmNpuStatus = if (gpuBlocked) {
+                    "$npuBrand · GPU omitida (CPU seguro)"
+                } else {
+                    npuBrand
+                }
 
-                // Probamos GPU FP16 y CPU (4 núcleos big) auditando además que los 5/5 ítems JSON salgan íntegros.
-                val backendsToTest = mutableListOf(
-                    Triple(AcceleratorPreference.GPU, "GPU FP16", true),
-                    Triple(AcceleratorPreference.CPU, "CPU (${LiteRtLmReceiptEngine.optimalBigCoreThreads(hw.cpuCores)} núcleos big)", true)
+                // Probamos GPU (si es seguro para este archivo/dispositivo) y CPU (4 núcleos big),
+                // auditando además que los 5/5 ítems JSON salgan íntegros.
+                val gpuLabel = if (LiteRtLmReceiptEngine.prefersFloat16Activations(activeSpec)) "GPU FP16" else "GPU"
+                val backendsToTest = mutableListOf<Triple<AcceleratorPreference, String, Boolean>>()
+                if (!gpuBlocked) {
+                    backendsToTest += Triple(AcceleratorPreference.GPU, gpuLabel, allowSpecForModel)
+                }
+                backendsToTest += Triple(
+                    AcceleratorPreference.CPU,
+                    "CPU (${LiteRtLmReceiptEngine.optimalBigCoreThreads(hw.cpuCores)} núcleos big)",
+                    allowSpecForModel
                 )
 
                 var idx = 0

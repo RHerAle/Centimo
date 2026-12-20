@@ -16,8 +16,8 @@ android {
         applicationId = "com.rherale.centimo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.8.0"
+        versionCode = 23
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -51,9 +51,8 @@ android {
 
     buildTypes {
         release {
-            // Preserva los metadatos Kotlin 2.4.0 requeridos por litertlm-android:0.20.1 bajo AGP 8.13.2
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             ndk {
                 abiFilters += listOf("arm64-v8a")
             }

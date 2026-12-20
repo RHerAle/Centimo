@@ -196,13 +196,14 @@ object DeviceAiBenchmark {
 
         val effectiveMeasuredMs = winningBackend?.wallMs ?: measuredLlmMs
         val realDecodeFast = (winningBackend?.decodeTokPerSec ?: 0.0) >= 8.0
-        val e4bTooSlow = measuredLlmModelId == "gemma-4-e4b" &&
+        val top4bTooSlow = measuredLlmModelId in setOf("qwen-3.5-4b", "gemma-4-e4b") &&
             !realDecodeFast &&
             ((effectiveMeasuredMs ?: 0L) > 35_000L || (winningBackend != null && winningBackend.decodeTokPerSec in 0.1..5.0))
 
         return when {
-            hardware.totalRamGb >= 11.0 && hardware.freeStorageGb >= 4.5 && !e4bTooSlow &&
+            hardware.totalRamGb >= 10.0 && hardware.freeStorageGb >= 3.5 && !top4bTooSlow &&
                 (realDecodeFast || cpuScore == null || cpuScore >= 320) -> {
+                val spec = AiModelCatalog.byId("qwen-3.5-4b")
                 val winNote = winningBackend?.let {
                     if (it.decodeTokPerSec > 0.5) {
                         " Backend ganador en tu móvil: ${it.backendLabel} (${round1(it.decodeTokPerSec)} tok/s)."
@@ -211,11 +212,11 @@ object DeviceAiBenchmark {
                     }
                 } ?: ""
                 ModelRecommendation(
-                    recommendedModelId = "gemma-4-e4b",
-                    recommendedLabel = "Gemma 4 E4B (Multimodal)",
+                    recommendedModelId = spec.id,
+                    recommendedLabel = spec.displayName,
                     tierBadge = "Óptimo · ${hardware.totalRamGb} GB RAM",
                     reasoning = "Tu móvil va sobrado (${hardware.totalRamGb} GB RAM, ${hardware.cpuCores} núcleos). " +
-                        "Con Modo Enriquecedor Turbo + Doble OCR tendrás precisión máxima en pocos segundos.$winNote",
+                        "Qwen 3.5 4B ofrece la mejor precisión en tickets españoles y JSON con Doble OCR + Modo Enriquecedor Turbo.$winNote",
                     suggestedMode = AnalysisMode.HYBRID_SMART,
                     suggestedAccelerator = bestAcc,
                     estimatedSecondsByModelId = estimates
@@ -226,9 +227,9 @@ object DeviceAiBenchmark {
                 ModelRecommendation(
                     recommendedModelId = spec.id,
                     recommendedLabel = spec.displayName,
-                    tierBadge = if (e4bTooSlow) "Más ágil para tu SoC" else "Equilibrado · ${hardware.totalRamGb} GB RAM",
-                    reasoning = if (e4bTooSlow) {
-                        "Gemma 4 E4B resultó pesado en tu procesador. Gemma 4 E2B mantiene visión + texto con casi el doble de tok/s y menos calor."
+                    tierBadge = if (top4bTooSlow) "Más ágil para tu SoC" else "Equilibrado · ${hardware.totalRamGb} GB RAM",
+                    reasoning = if (top4bTooSlow) {
+                        "El modelo 4B resultó pesado en tu procesador. Gemma 4 E2B mantiene buena comprensión con más tok/s y menos calor."
                     } else {
                         "Con ${hardware.totalRamGb} GB de RAM, Gemma 4 E2B es el equilibrio ideal entre velocidad, español y soporte de visión."
                     },

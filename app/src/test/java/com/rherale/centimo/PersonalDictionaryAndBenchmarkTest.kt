@@ -204,15 +204,15 @@ class PersonalDictionaryAndBenchmarkTest {
             hasVulkanGpu = true,
             primaryAbi = "arm64-v8a"
         )
-        assertEquals("gemma-4-e4b", DeviceAiBenchmark.recommendModel(flagship16, cpuScore = 700).recommendedModelId)
-        // Si E4B en benchmark real superó 35s, recomienda E2B
+        assertEquals("qwen-3.5-4b", DeviceAiBenchmark.recommendModel(flagship16, cpuScore = 700).recommendedModelId)
+        // Si el modelo 4B en benchmark real superó 35s, recomienda E2B
         assertEquals(
             "gemma-4-e2b",
             DeviceAiBenchmark.recommendModel(
                 hardware = flagship16,
                 cpuScore = 700,
                 measuredLlmMs = 48_000L,
-                measuredLlmModelId = "gemma-4-e4b"
+                measuredLlmModelId = "qwen-3.5-4b"
             ).recommendedModelId
         )
 

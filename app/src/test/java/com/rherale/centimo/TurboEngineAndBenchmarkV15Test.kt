@@ -123,10 +123,10 @@ class TurboEngineAndBenchmarkV15Test {
             hardware = xiaomi13TPro,
             cpuScore = 408,
             measuredLlmMs = 11_800L,
-            measuredLlmModelId = "gemma-4-e4b",
+            measuredLlmModelId = "qwen-3.5-4b",
             backendResults = realMeasured
         )
-        assertEquals("gemma-4-e4b", rec.recommendedModelId)
+        assertEquals("qwen-3.5-4b", rec.recommendedModelId)
         assertEquals(AcceleratorPreference.CPU, rec.suggestedAccelerator)
     }
 
@@ -164,11 +164,11 @@ class TurboEngineAndBenchmarkV15Test {
             hardware = xiaomi13TPro,
             cpuScore = 820,
             measuredLlmMs = 4800L,
-            measuredLlmModelId = "gemma-4-e4b",
+            measuredLlmModelId = "qwen-3.5-4b",
             backendResults = results
         )
-        assertEquals("gemma-4-e4b", rec.recommendedModelId)
+        assertEquals("qwen-3.5-4b", rec.recommendedModelId)
         assertEquals(AcceleratorPreference.GPU, rec.suggestedAccelerator)
-        assertTrue((rec.estimatedSecondsByModelId["gemma-4-e4b"] ?: 99.0) < 6.0)
+        assertTrue((rec.estimatedSecondsByModelId["qwen-3.5-4b"] ?: 99.0) < 6.0)
     }
 }

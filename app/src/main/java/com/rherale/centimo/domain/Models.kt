@@ -215,28 +215,28 @@ data class AiModelSpec(
 object AiModelCatalog {
     val models: List<AiModelSpec> = listOf(
         AiModelSpec(
-            id = "gemma-4-e4b",
-            displayName = "Gemma 4 E4B (Multimodal)",
-            badge = "Recomendado · 16 GB RAM",
-            description = "Modelo oficial de Google con visión + texto en formato LiteRT-LM. Máxima precisión en abreviaturas españolas y tickets complejos.",
-            fileName = "gemma-4-E4B-it.litertlm",
-            downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
-            expectedSizeBytes = 3_659_530_240L,
-            ramEstimateGb = 3.5f,
-            supportsVision = true,
-            isRecommended = true
-        ),
-        AiModelSpec(
             id = "qwen-3.5-4b",
             displayName = "Qwen 3.5 4B (Texto INT4)",
-            badge = "Rápido · JSON sólido",
-            description = "Exportación LiteRT-LM 0.20 (GPU composite) con excelente comprensión en español y extracción JSON sobre OCR espacial.",
+            badge = "Recomendado · Mejor precisión",
+            description = "Exportación LiteRT-LM 0.20 (GPU composite). Mejor comprensión en español y extracción JSON sobre tickets reales con Doble OCR espacial.",
             fileName = "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm",
             downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm",
             expectedSizeBytes = 2_698_231_808L,
             ramEstimateGb = 3.0f,
             supportsVision = false,
+            isRecommended = true,
             legacyFileNames = listOf("Qwen3.5-4B_mixed_int4.litertlm")
+        ),
+        AiModelSpec(
+            id = "gemma-4-e4b",
+            displayName = "Gemma 4 E4B (Multimodal)",
+            badge = "Multimodal · Visión + Texto",
+            description = "Modelo oficial de Google con visión + texto en formato LiteRT-LM. Útil si quieres enviar la foto directamente en tickets muy arrugados.",
+            fileName = "gemma-4-E4B-it.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+            expectedSizeBytes = 3_659_530_240L,
+            ramEstimateGb = 3.5f,
+            supportsVision = true
         ),
         AiModelSpec(
             id = "gemma-4-e2b",

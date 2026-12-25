@@ -2,6 +2,7 @@ package com.rherale.centimo.ai
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import com.rherale.centimo.data.CentimoHttp
 import com.rherale.centimo.domain.AiModelCatalog
 import com.rherale.centimo.domain.AiModelSpec
@@ -39,6 +40,27 @@ class ModelDownloadManager(private val context: Context) {
             val legacy = File(modelsDir, legacyName)
             if (legacy.exists() && legacy.length() > 100_000_000L) return legacy
         }
+        // Allow sideloading Centimo-BitNet-*.gguf for local on-device testing
+        if (spec.id == "centimo-bitnet-2b-gguf") {
+            val searchDirs = listOfNotNull(
+                modelsDir,
+                runCatching { context.getExternalFilesDir(null) }.getOrNull(),
+                runCatching { File(context.getExternalFilesDir(null), "models") }.getOrNull(),
+                runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+            )
+            for (dir in searchDirs) {
+                val match = runCatching {
+                    dir.listFiles { f ->
+                        f.isFile &&
+                            f.canRead() &&
+                            f.name.startsWith("Centimo-BitNet-", ignoreCase = true) &&
+                            f.name.endsWith(".gguf", ignoreCase = true) &&
+                            f.length() > 100_000_000L
+                    }?.maxByOrNull { it.lastModified() }
+                }.getOrNull()
+                if (match != null) return match
+            }
+        }
         return null
     }
 
@@ -47,6 +69,19 @@ class ModelDownloadManager(private val context: Context) {
     fun downloadedFileFor(modelId: String): File? {
         val spec = AiModelCatalog.byId(modelId)
         return existingFileFor(spec)
+    }
+
+    fun findDownloadedVisionModel(preferredId: String): Pair<AiModelSpec, File>? {
+        val preferred = AiModelCatalog.byId(preferredId)
+        if (preferred.supportsVision) {
+            existingFileFor(preferred)?.let { return preferred to it }
+        }
+        for (spec in AiModelCatalog.models) {
+            if (spec.supportsVision) {
+                existingFileFor(spec)?.let { return spec to it }
+            }
+        }
+        return null
     }
 
     fun deleteModel(spec: AiModelSpec) {
@@ -65,6 +100,9 @@ class ModelDownloadManager(private val context: Context) {
     }
 
     suspend fun downloadModel(spec: AiModelSpec): Result<File> = withContext(Dispatchers.IO) {
+        if (spec.downloadUrl.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Este modelo se carga localmente (.gguf)"))
+        }
         coroutineScope {
             activeJob = coroutineContext[Job]
             val target = modelFile(spec)
@@ -178,7 +216,7 @@ class ModelDownloadManager(private val context: Context) {
 
                 if (temp.length() < 50_000_000L) {
                     temp.delete()
-                    throw IllegalStateException("El archivo no parece un modelo .litertlm válido")
+                    throw IllegalStateException("El archivo no parece un modelo .litertlm / .gguf válido")
                 }
                 if (target.exists()) target.delete()
                 if (!temp.renameTo(target)) {

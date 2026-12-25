@@ -223,4 +223,103 @@ class LlamaCppDualEngineTest {
         assertTrue(Icons.AutoMirrored.Outlined.TrendingUp.autoMirror)
         assertTrue(Icons.AutoMirrored.Outlined.TrendingDown.autoMirror)
     }
+
+    @Test
+    fun `buildIndexAnchoredEnrichGrammar anchors exact indices and allows -1 to 14`() {
+        assertEquals("", ReceiptPrompts.buildIndexAnchoredEnrichGrammar(emptyList()))
+        val g = ReceiptPrompts.buildIndexAnchoredEnrichGrammar(listOf(2, 5))
+        assertTrue(g.contains("""root ::= "[" "[2,\"" name "\"," cat "]" "," "[5,\"" name "\"," cat "]" "]""""))
+        assertTrue(g.contains("""cat ::= "-1" | "10" | "11" | "12" | "13" | "14" | [0-9]"""))
+    }
+
+    @Test
+    fun `reconciliation-gated -1 discard keeps items when ticket already sums to total`() {
+        val base = com.rherale.centimo.domain.Receipt(
+            merchantName = "Mercadona",
+            total = 5.50,
+            items = listOf(
+                com.rherale.centimo.domain.ReceiptItem(
+                    rawName = "1 LECHE ENTERA",
+                    normalizedName = "Leche entera",
+                    category = com.rherale.centimo.domain.ExpenseCategory.LACTEOS_HUEVOS,
+                    totalPrice = 2.00
+                ),
+                com.rherale.centimo.domain.ReceiptItem(
+                    rawName = "1 PAN PUEBLO",
+                    normalizedName = "Pan de pueblo",
+                    category = com.rherale.centimo.domain.ExpenseCategory.PANADERIA_BOLLERIA,
+                    totalPrice = 3.50
+                )
+            )
+        )
+        // Reconciled (2.00 + 3.50 == 5.50): -1 discard on idx 1 must be ignored
+        val kept = ReceiptJsonParser.applyEnrichmentJson(
+            baseReceipt = base,
+            jsonText = """[[0,"Leche entera 1L",2],[1,"DESCARTAR",-1]]""",
+            analysisEngine = "centimo-bitnet-2b-gguf-turbo-texto"
+        )
+        assertEquals(2, kept.items.size)
+        assertEquals("Pan de pueblo", kept.items[1].normalizedName)
+        assertEquals(com.rherale.centimo.domain.ExpenseCategory.PANADERIA_BOLLERIA, kept.items[1].category)
+        assertFalse(kept.needsReview)
+        assertEquals(0.0, kept.discrepancyAmount, 0.001)
+
+        // Unreconciled (2.00 + 3.50 + 5.50 != 5.50): -1 discard on footer idx 2 must apply
+        val withFooter = base.copy(
+            items = base.items + com.rherale.centimo.domain.ReceiptItem(
+                rawName = "VISA CONTACT",
+                normalizedName = "Visa contact",
+                category = com.rherale.centimo.domain.ExpenseCategory.DESPENSA_PASTA,
+                totalPrice = 5.50
+            )
+        )
+        val dropped = ReceiptJsonParser.applyEnrichmentJson(
+            baseReceipt = withFooter,
+            jsonText = """[[2,"Visa",-1]]""",
+            analysisEngine = "centimo-bitnet-2b-gguf-turbo-texto"
+        )
+        assertEquals(2, dropped.items.size)
+        assertFalse(dropped.needsReview)
+        assertEquals(0.0, dropped.discrepancyAmount, 0.001)
+
+        // Multi-ticket reconciliation guard
+        val keptMulti = ReceiptJsonParser.applyMultiTicketEnrichmentJson(
+            baseReceipts = listOf(base),
+            jsonText = """[[0,1,"DESCARTAR",-1]]""",
+            analysisEngine = "centimo-bitnet-2b-gguf-turbo-texto"
+        ).single()
+        assertEquals(2, keptMulti.items.size)
+        assertFalse(keptMulti.needsReview)
+    }
+
+    @Test
+    fun `catalog registers Centimo-BitNet-2B v2_0 Hugging Face release and preserves display names when requested`() {
+        val bitnet = AiModelCatalog.byId("centimo-bitnet-2b-gguf")
+        assertEquals(AiEngineRuntime.LLAMA_CPP, bitnet.runtime)
+        assertEquals("Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0-TQ2_0.gguf", bitnet.fileName)
+        assertTrue(bitnet.downloadUrl.contains("RHerAle/Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0"))
+        assertEquals(816_236_992L, bitnet.expectedSizeBytes)
+        assertFalse(bitnet.supportsVision)
+
+        val base = com.rherale.centimo.domain.Receipt(
+            merchantName = "Mercadona",
+            total = 2.00,
+            items = listOf(
+                com.rherale.centimo.domain.ReceiptItem(
+                    rawName = "PAN BARRA RUSTICO",
+                    normalizedName = "Pan barra rústico",
+                    category = com.rherale.centimo.domain.ExpenseCategory.DESPENSA_PASTA,
+                    totalPrice = 2.00
+                )
+            )
+        )
+        val preserved = ReceiptJsonParser.applyEnrichmentJson(
+            baseReceipt = base,
+            jsonText = """[[0,"Pan de barra rustic",3]]""",
+            analysisEngine = "centimo-bitnet-2b-gguf-turbo-texto",
+            preserveDisplayNames = true
+        )
+        assertEquals("Pan barra rústico", preserved.items[0].normalizedName)
+        assertEquals(com.rherale.centimo.domain.ExpenseCategory.PANADERIA_BOLLERIA, preserved.items[0].category)
+    }
 }

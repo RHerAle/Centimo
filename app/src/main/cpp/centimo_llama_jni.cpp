@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -173,6 +174,13 @@ static std::pair<std::string, std::string> build_split_prompt(
     if (tmpl_str.find("<start_of_turn>") != std::string::npos) {
         std::string prefix = "<start_of_turn>user\n" + system_prompt + "\n\n";
         std::string suffix = user_prompt + "<end_of_turn>\n<start_of_turn>model\n";
+        return {prefix, suffix};
+    }
+    // BitNet-b1.58-2B-4T ("System: ...<|eot_id|>User: ...<|eot_id|>Assistant: ")
+    if (tmpl_str.find("<|eot_id|>") != std::string::npos &&
+        tmpl_str.find("<|start_header_id|>") == std::string::npos) {
+        std::string prefix = "System: " + system_prompt + "<|eot_id|>";
+        std::string suffix = "User: " + user_prompt + "<|eot_id|>Assistant: ";
         return {prefix, suffix};
     }
 
@@ -363,7 +371,8 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
     jstring jSystemPrompt,
     jstring jUserPrompt,
     jint maxTokens,
-    jboolean useSpeculativeLookup
+    jboolean useSpeculativeLookup,
+    jstring jGrammar
 ) {
     auto * h = reinterpret_cast<CentimoLlamaHandle *>(handlePtr);
     if (!h || !h->ctx || !h->model || !h->vocab) {
@@ -379,7 +388,33 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
     env->ReleaseStringUTFChars(jSystemPrompt, sys_c);
     env->ReleaseStringUTFChars(jUserPrompt, usr_c);
 
+    std::string grammar_str;
+    if (jGrammar != nullptr) {
+        const char * grm_c = env->GetStringUTFChars(jGrammar, nullptr);
+        if (grm_c) {
+            grammar_str.assign(grm_c);
+            env->ReleaseStringUTFChars(jGrammar, grm_c);
+        }
+    }
+
     try {
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> smpl(nullptr, llama_sampler_free);
+    if (!grammar_str.empty()) {
+        llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
+        llama_sampler * grmr = llama_sampler_init_grammar(h->vocab, grammar_str.c_str(), "root");
+        if (!grmr) {
+            llama_sampler_free(chain);
+            return env->NewStringUTF("{\"error\":\"Gramática GBNF inválida\"}");
+        }
+        llama_sampler_chain_add(
+            chain,
+            llama_sampler_init_penalties(llama_vocab_n_tokens(h->vocab), 64, 1.05f, 0.0f, 0.0f)
+        );
+        llama_sampler_chain_add(chain, grmr);
+        llama_sampler_chain_add(chain, llama_sampler_init_greedy());
+        smpl.reset(chain);
+    }
+
     const double t_start = now_ms();
     auto [prefix_text, suffix_text] = build_split_prompt(h->model, system_prompt, user_prompt);
 
@@ -447,7 +482,9 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
     if (!first_logits) {
         return env->NewStringUTF("{\"error\":\"Sin logits tras prefill\"}");
     }
-    llama_token next_tok = greedy_argmax(first_logits, n_vocab);
+    llama_token next_tok = smpl
+        ? llama_sampler_sample(smpl.get(), h->ctx, -1)
+        : greedy_argmax(first_logits, n_vocab);
     const double t_first_tok = now_ms();
 
     std::vector<llama_token> history;
@@ -472,7 +509,7 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
         return decoded_count < maxTokens;
     };
 
-    const bool can_speculate = (useSpeculativeLookup == JNI_TRUE) && !h->is_hybrid_or_recurrent;
+    const bool can_speculate = (useSpeculativeLookup == JNI_TRUE) && !h->is_hybrid_or_recurrent && !smpl;
     if (emit_token(next_tok)) {
         while (decoded_count < maxTokens && cur_pos + k_max_draft + 2 < max_pos) {
             if (h->cancel_flag.load(std::memory_order_relaxed)) break;
@@ -538,7 +575,9 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGenerate(
                 cur_pos++;
 
                 const float * logits = llama_get_logits_ith(h->ctx, 0);
-                next_tok = greedy_argmax(logits, n_vocab);
+                next_tok = smpl
+                    ? llama_sampler_sample(smpl.get(), h->ctx, 0)
+                    : greedy_argmax(logits, n_vocab);
                 if (!emit_token(next_tok)) break;
             }
         }

@@ -82,7 +82,13 @@ object SpanishDeterministicParser {
         "ALGINET", "A-46103834", "A-28017895", "A60195278", "B-96058862", "F46078986",
         "CANT ARTICULO", "CANT DESCRIPCION", "DESCRIPCIÓN", "DESCRIPCION",
         "PVP", "EUROS", "IMP.(€)", "IMPORTE", "TIPO BASE", "IVA%", "SUMA",
-        "RESUMEN DE IMPUESTOS", "DETALLE DESGLOSE", "N. TOTAL DE ARTICULOS", "NO DE PRODUCTOS"
+        "RESUMEN DE IMPUESTOS", "DETALLE DESGLOSE", "N. TOTAL DE ARTICULOS", "NO DE PRODUCTOS",
+        "COMENSALES", "CAMARERO", "PROFORMA", "COMANDA"
+    )
+
+    // Anchored so real items like "VINO DE MESA" or "SERVICIO PAN 1,50" stay intact
+    private val hospitalityNoiseRegex = Regex(
+        """^(?:(?:N[º°.]?\s*)?MESA\b|CUENTA(?:\s+PROFORMA)?(?:\s*[:#]|\s*$)|SERVICIO\s*[:#])"""
     )
 
     fun parse(
@@ -241,7 +247,7 @@ object SpanishDeterministicParser {
             // Start markers
             if (!inItemsZone) {
                 if (
-                    ("CANT" in upper && ("ARTICULO" in upper || "DESCRIPCION" in upper || "CONCEPTO" in upper)) ||
+                    ("CANT" in upper && ("ARTICULO" in upper || "DESC" in upper || "CONCEPTO" in upper)) ||
                     ("DESCRIPCI" in upper && ("IMP" in upper || "IMPORTE" in upper)) ||
                     ("CONCEPTO" in upper && "IMPORTE" in upper) ||
                     ("UNID" in upper && "PRECIO" in upper) ||
@@ -454,7 +460,8 @@ object SpanishDeterministicParser {
     }
 
     private fun isNonItemLine(upper: String): Boolean {
-        val clean = stripAccentsUpper(upper)
+        val clean = stripAccentsUpper(upper).trim()
+        if (hospitalityNoiseRegex.containsMatchIn(clean)) return true
         if (nonItemLineKeywords.any { stripAccentsUpper(it) in clean }) return true
         return isPaymentOrSummaryFooter(clean)
     }

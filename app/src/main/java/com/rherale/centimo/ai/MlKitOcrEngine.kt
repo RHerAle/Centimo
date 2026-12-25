@@ -61,7 +61,7 @@ class MlKitOcrEngine {
         }
 
     companion object {
-        // ponytail: shared EXIF-aware bitmap decoder reused by both ML Kit and PaddleOCR
+        // Shared EXIF-aware bitmap decoder reused by both ML Kit and PaddleOCR
         internal fun decodeOrientedBitmap(file: File, maxDimension: Int): Bitmap? {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, boundsOpts)

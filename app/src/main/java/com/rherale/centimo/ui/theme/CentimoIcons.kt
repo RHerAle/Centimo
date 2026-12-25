@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
 
-// ponytail: inline only the 37 extended Material icons we actually render instead of
+// Inline only the 37 extended Material icons actually rendered instead of
 // shipping material-icons-extended (11,123 classes / ~40 MB DEX unminified).
 private val iconCache = ConcurrentHashMap<String, ImageVector>()
 

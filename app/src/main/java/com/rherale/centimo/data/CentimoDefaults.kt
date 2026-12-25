@@ -4,7 +4,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-// ponytail: single shared OkHttpClient pool + Json codec instead of 5 redundant pools/instances
+// Single shared OkHttpClient pool + Json codec instead of redundant pools/instances
 object CentimoHttp {
     val base: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)

@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(NOT DEFINED LLAMA_SRC_DIR)
-    set(LLAMA_SRC_DIR "/home/bcn/AppFactura/llama.cpp-src")
+    set(LLAMA_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../../llama.cpp-src")
 endif()
 
 # Configurar llama.cpp como librería estática liviana con ARM KleidiAI + Repack + OpenMP off (usa threads ggml)

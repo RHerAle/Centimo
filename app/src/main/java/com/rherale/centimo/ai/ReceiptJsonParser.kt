@@ -184,7 +184,8 @@ object ReceiptJsonParser {
         baseReceipt: Receipt,
         jsonText: String,
         analysisEngine: String,
-        categoryRules: List<CategoryRule> = emptyList()
+        categoryRules: List<CategoryRule> = emptyList(),
+        preserveDisplayNames: Boolean = false
     ): Receipt {
         val arr = extractEnrichmentArray(jsonText)
         val updatesByIdx = mutableMapOf<Int, Pair<String, String>>()
@@ -214,18 +215,31 @@ object ReceiptJsonParser {
             throw IllegalArgumentException("Respuesta de enriquecimiento sin artículos válidos")
         }
 
+        // Reconciliation-gated -1 deletion: if candidate items already match the receipt total
+        // within ±0.02 EUR, ignore LLM -1 discards so an already-reconciled ticket stays intact.
+        val preDiscardSum = baseReceipt.items.sumOf { it.totalPrice }
+        val alreadyReconciled = baseReceipt.total > 0.0 && abs(baseReceipt.total - preDiscardSum) <= 0.02
+
         val updatedItems = mutableListOf<ReceiptItem>()
         baseReceipt.items.forEachIndexed { idx, item ->
             val upd = updatesByIdx[idx]
-            if (upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)) {
+            val isDiscard = upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)
+            if (isDiscard && !alreadyReconciled) {
                 return@forEachIndexed
             }
-            val llmName = upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+            val llmName = if (isDiscard || preserveDisplayNames) {
+                item.normalizedName
+            } else {
+                upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+            }
             val matchedRule = SpanishDeterministicParser.findMatchingRule(item.rawName, llmName, categoryRules)
             val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: llmName
 
-            val llmCategory = upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) }
-                ?: item.category
+            val llmCategory = if (isDiscard) {
+                item.category
+            } else {
+                upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) } ?: item.category
+            }
             val dictFallback = if (matchedRule == null &&
                 (llmCategory == ExpenseCategory.DESPENSA_PASTA || llmCategory == ExpenseCategory.BAZAR_ROPA_OTROS)
             ) {
@@ -272,7 +286,8 @@ object ReceiptJsonParser {
         baseReceipts: List<Receipt>,
         jsonText: String,
         analysisEngine: String,
-        categoryRules: List<CategoryRule> = emptyList()
+        categoryRules: List<CategoryRule> = emptyList(),
+        preserveDisplayNames: Boolean = false
     ): List<Receipt> {
         val arr = extractEnrichmentArray(jsonText)
         val updatesByTicket = mutableMapOf<Int, MutableMap<Int, Pair<String, String>>>()
@@ -311,17 +326,28 @@ object ReceiptJsonParser {
             if (updMap.isNullOrEmpty()) {
                 return@mapIndexed base.copy(analysisEngine = analysisEngine)
             }
+            val preDiscardSum = base.items.sumOf { it.totalPrice }
+            val alreadyReconciled = base.total > 0.0 && abs(base.total - preDiscardSum) <= 0.02
+
             val updatedItems = mutableListOf<ReceiptItem>()
             base.items.forEachIndexed { idx, item ->
                 val upd = updMap[idx]
-                if (upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)) {
+                val isDiscard = upd != null && upd.second.equals("DESCARTAR", ignoreCase = true)
+                if (isDiscard && !alreadyReconciled) {
                     return@forEachIndexed
                 }
-                val llmName = upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+                val llmName = if (isDiscard || preserveDisplayNames) {
+                    item.normalizedName
+                } else {
+                    upd?.first?.takeIf { it.isNotBlank() } ?: item.normalizedName
+                }
                 val matchedRule = SpanishDeterministicParser.findMatchingRule(item.rawName, llmName, categoryRules)
                 val finalName = matchedRule?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: llmName
-                val llmCategory = upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) }
-                    ?: item.category
+                val llmCategory = if (isDiscard) {
+                    item.category
+                } else {
+                    upd?.second?.takeIf { it.isNotBlank() }?.let { ExpenseCategory.fromKeyOrName(it) } ?: item.category
+                }
                 val dictFallback = if (matchedRule == null &&
                     (llmCategory == ExpenseCategory.DESPENSA_PASTA || llmCategory == ExpenseCategory.BAZAR_ROPA_OTROS)
                 ) {

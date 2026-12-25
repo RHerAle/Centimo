@@ -239,16 +239,21 @@ class ReceiptAnalysisCoordinator(
         allowVisionEscalation: Boolean = true
     ): Receipt? {
         val useLlamaCpp = spec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null
-        val shouldUseVisionDirectly = !useLlamaCpp && mode == AnalysisMode.VISION_PLUS_OCR && spec.supportsVision
-        if (shouldUseVisionDirectly) {
+        val visionRescue = if (mode == AnalysisMode.VISION_PLUS_OCR) {
+            if (!useLlamaCpp && spec.supportsVision) spec to modelFile else modelManager.findDownloadedVisionModel(spec.id)
+        } else {
+            null
+        }
+        if (visionRescue != null) {
+            val (visionSpec, visionFile) = visionRescue
             val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
-            val json = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)
+            val json = aiEngine.analyzeWithVision(visionFile, visionSpec, accelerator, jpegBytes, ocrText)
             return ReceiptJsonParser.parse(
                 jsonText = json,
                 rawOcrText = ocrText,
                 imagePath = imageFile.absolutePath,
                 imageSha256 = imageSha256,
-                analysisEngine = "${spec.id}-vision",
+                analysisEngine = "${visionSpec.id}-vision",
                 categoryRules = categoryRules
             )
         }
@@ -271,17 +276,20 @@ class ReceiptAnalysisCoordinator(
                 merchantName = deterministic.merchantName,
                 indexedItems = indexedItems
             )
+            val enrichGrammar = if (useLlamaCpp) ReceiptPrompts.buildIndexAnchoredEnrichGrammar(ambiguousIndices) else ""
             val enrichRun = runCatching {
                 val res = if (useLlamaCpp) {
-                    llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt, accelerator)
+                    llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt, accelerator, grammar = enrichGrammar)
                 } else {
                     aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
                 }
+                val preserveNames = spec.id == "centimo-bitnet-2b-gguf"
                 ReceiptJsonParser.applyEnrichmentJson(
                     baseReceipt = deterministic,
                     jsonText = res.text,
                     analysisEngine = "${spec.id}-turbo-texto",
-                    categoryRules = categoryRules
+                    categoryRules = categoryRules,
+                    preserveDisplayNames = preserveNames
                 )
             }.getOrNull() ?: if (!useLlamaCpp && aiEngine.isSpeculativeActive) {
                 // Protección automática: si SpeculativeDecodingMode.ADAPTIVE truncó el JSON,
@@ -319,18 +327,24 @@ class ReceiptAnalysisCoordinator(
             categoryRules = categoryRules
         )
 
-        // Paso 2 (Híbrido): si hay discrepancia aritmética o faltan artículos y el modelo soporta visión,
-        // escalar automáticamente a visión multimodal + OCR (desactivado en lotes grandes para no bloquear)
-        if (allowVisionEscalation && mode == AnalysisMode.HYBRID_SMART && spec.supportsVision && firstPass.needsReview) {
+        // Paso 2 (Híbrido): si hay discrepancia aritmética o faltan artículos y hay un modelo multimodal
+        // descargado (activo o de rescate), escalar automáticamente a visión + OCR.
+        val hybridVisionRescue = if (allowVisionEscalation && mode == AnalysisMode.HYBRID_SMART && firstPass.needsReview) {
+            if (!useLlamaCpp && spec.supportsVision) spec to modelFile else modelManager.findDownloadedVisionModel(spec.id)
+        } else {
+            null
+        }
+        if (hybridVisionRescue != null) {
+            val (visionSpec, visionFile) = hybridVisionRescue
             return runCatching {
                 val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
-                val visionJson = aiEngine.analyzeWithVision(modelFile, spec, accelerator, jpegBytes, ocrText)
+                val visionJson = aiEngine.analyzeWithVision(visionFile, visionSpec, accelerator, jpegBytes, ocrText)
                 val secondPass = ReceiptJsonParser.parse(
                     jsonText = visionJson,
                     rawOcrText = ocrText,
                     imagePath = imageFile.absolutePath,
                     imageSha256 = imageSha256,
-                    analysisEngine = "${spec.id}-vision",
+                    analysisEngine = "${visionSpec.id}-vision",
                     categoryRules = categoryRules
                 )
                 if (!secondPass.needsReview ||
@@ -399,7 +413,8 @@ class ReceiptAnalysisCoordinator(
                 baseReceipts = receipts,
                 jsonText = res.text,
                 analysisEngine = "${spec.id}-turbo-texto",
-                categoryRules = categoryRules
+                categoryRules = categoryRules,
+                preserveDisplayNames = spec.id == "centimo-bitnet-2b-gguf"
             )
         } catch (ce: CancellationException) {
             throw ce

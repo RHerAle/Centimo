@@ -8,7 +8,11 @@ NDK_DIR="${ANDROID_NDK_HOME:-$(ls -d "$SDK_DIR/ndk/"* 2>/dev/null | sort -V | ta
 CMAKE_BIN="${CMAKE_BIN:-$(ls -d "$SDK_DIR/cmake/"*/bin/cmake 2>/dev/null | sort -V | tail -n1)}"
 NINJA_BIN="$(dirname "$CMAKE_BIN")/ninja"
 export PATH="$(dirname "$CMAKE_BIN"):$PATH"
-LLAMA_SRC_DIR="${LLAMA_SRC_DIR:-$REPO_ROOT/../llama.cpp-src}"
+DEFAULT_LLAMA_DIR="$REPO_ROOT/../llama-cpp-neon-opt"
+if [ ! -d "$DEFAULT_LLAMA_DIR" ]; then
+  DEFAULT_LLAMA_DIR="$REPO_ROOT/../llama.cpp-src"
+fi
+LLAMA_SRC_DIR="${LLAMA_SRC_DIR:-$DEFAULT_LLAMA_DIR}"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/../centimo-native-build}"
 OUT_DIR="$REPO_ROOT/app/src/main/jniLibs/arm64-v8a"
 
@@ -29,7 +33,9 @@ fi
   -DGGML_CPU_KLEIDIAI=ON \
   -DGGML_CPU_REPACK=ON \
   -DGGML_VULKAN=OFF \
-  -DGGML_CPU_ARM_ARCH=armv8.2-a+fp16+dotprod \
+  -DGGML_CPU_ARM_ARCH=armv8-a \
+  -DCMAKE_C_FLAGS="-march=armv8-a" \
+  -DCMAKE_CXX_FLAGS="-march=armv8-a" \
   -DLLAMA_SRC_DIR="$LLAMA_SRC_DIR"
 
 "$CMAKE_BIN" --build "$BUILD_DIR" --target centimo_native -j"$(nproc)"

@@ -16,14 +16,14 @@ android {
         applicationId = "com.rherale.centimo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.9.0"
+        versionCode = 24
+        versionName = "1.9.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     androidResources {
-        // ponytail: drop ~60 unused Play Services / AndroidX locales from resources.arsc
+        // Drop unused Play Services / AndroidX locales from resources.arsc
         localeFilters += listOf("es", "en")
     }
 
@@ -87,7 +87,7 @@ android {
 
     packaging {
         jniLibs {
-            // ponytail: DEFLATE-compress native .so libs inside APK (-45 MB download; extracted at install)
+            // DEFLATE-compress native .so libs inside APK (-45 MB download; extracted at install)
             useLegacyPackaging = true
         }
         resources {

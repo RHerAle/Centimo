@@ -59,14 +59,16 @@ class LlamaCppReceiptEngine(private val context: Context) {
         spec: AiModelSpec,
         userPrompt: String,
         @Suppress("UNUSED_PARAMETER") accelerator: AcceleratorPreference = AcceleratorPreference.AUTO,
-        useSpeculativeLookup: Boolean = true
+        useSpeculativeLookup: Boolean = true,
+        grammar: String = ""
     ): LlmRunMetrics = runInternal(
         modelFile = modelFile,
         spec = spec,
         systemPrompt = ReceiptPrompts.ENRICH_SYSTEM_PROMPT,
         userPrompt = userPrompt,
         maxTokens = 448,
-        useSpeculativeLookup = useSpeculativeLookup
+        useSpeculativeLookup = useSpeculativeLookup && grammar.isBlank(),
+        grammar = grammar
     )
 
     suspend fun enrichMultiTicketBatch(
@@ -104,7 +106,8 @@ class LlamaCppReceiptEngine(private val context: Context) {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
-        useSpeculativeLookup: Boolean
+        useSpeculativeLookup: Boolean,
+        grammar: String = ""
     ): LlmRunMetrics = withContext(Dispatchers.Default) {
         if (!LlamaCppNative.isAvailable) {
             val msg = "Motor nativo llama.cpp no disponible en esta arquitectura"
@@ -119,7 +122,8 @@ class LlamaCppReceiptEngine(private val context: Context) {
                     systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
                     maxTokens = maxTokens,
-                    useSpeculativeLookup = useSpeculativeLookup
+                    useSpeculativeLookup = useSpeculativeLookup && grammar.isBlank(),
+                    grammar = grammar
                 )
                 val parsed = parseNativeResultJson(
                     rawJson = rawJson,
@@ -142,10 +146,11 @@ class LlamaCppReceiptEngine(private val context: Context) {
         releaseLocked()
 
         val threads = LiteRtLmReceiptEngine.optimalBigCoreThreads(Runtime.getRuntime().availableProcessors())
+        val nCtx = if (spec.id == "centimo-bitnet-2b-gguf") 2048 else 3072
         val t0 = System.nanoTime()
         val ptr = LlamaCppNative.nativeLoadModel(
             modelPath = path,
-            nCtx = 3072,
+            nCtx = nCtx,
             nThreads = threads
         )
         if (ptr == 0L) {

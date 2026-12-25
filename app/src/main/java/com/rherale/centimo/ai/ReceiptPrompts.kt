@@ -72,8 +72,8 @@ REGLAS:
 
     val ENRICH_SYSTEM_PROMPT = """
 Normaliza tickets de España. Devuelve SOLO JSON compacto en UNA línea: [[i,"Nombre limpio",c],...] sin texto ni markdown.
-c es el nº de categoría (o -1 si es pie de pago como TARJETA/TOTAL):
-0=Fruta/Verdura 1=Carne/Pescado/Embutido 2=Lácteos/Huevos 3=Pan/Bollería 4=Despensa/Pasta/Aceite 5=Preparados/Pizza/Congelados 6=Bebidas 7=Snacks/Dulces 8=Higiene 9=Limpieza/Hogar 10=Bazar/Ropa 11=Bar/Restaurante 12=Farmacia 13=Gasolina 14=Descuento
+c es el nº de categoría (o -1 si es pie de pago como TARJETA/TOTAL/IVA):
+0=Fruta/Verdura 1=Carne/Pescado/Embutido 2=Lácteos/Huevos 3=Pan/Bollería 4=Despensa/Pasta/Aceite 5=Preparados/Pizza/Congelados 6=Bebidas 7=Snacks/Dulces 8=Higiene 9=Limpieza/Hogar 10=Bazar/Ropa 11=Bar/Restaurante 12=Farmacia 13=Gasolina/Transporte/Parking 14=Descuento
 """.trimIndent()
 
     val MULTI_ENRICH_SYSTEM_PROMPT = """
@@ -92,6 +92,20 @@ c es el nº de categoría (o -1 si es pie de pago TARJETA/TOTAL):
             append(idx).append(':').append(raw.trim()).append('\n')
         }
     }.trimEnd()
+
+    /**
+     * Index-Anchored Dynamic GBNF (IA-GBNF) para `[[i,"Nombre limpio",c],...]` (RFC 8259).
+     * Ancla los índices exactos del prompt y restringe `c` a `{-1, 0..14}`.
+     */
+    fun buildIndexAnchoredEnrichGrammar(indices: List<Int>): String {
+        if (indices.isEmpty()) return ""
+        val entries = indices.joinToString(" \",\" ") { idx ->
+            "\"[$idx,\\\"\" name \"\\\",\" cat \"]\""
+        }
+        return "root ::= \"[\" $entries \"]\"\n" +
+            "name ::= [^\\x00-\\x1f\"\\\\]{0,64}\n" +
+            "cat ::= \"-1\" | \"10\" | \"11\" | \"12\" | \"13\" | \"14\" | [0-9]\n"
+    }
 
     fun buildMultiTicketEnrichPrompt(
         tickets: List<Pair<String, List<Pair<Int, String>>>>

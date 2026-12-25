@@ -16,7 +16,10 @@ Escanea tickets, controla tu inflación, analiza la nutrición de tu cesta y exp
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-2D6A4F?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20M3-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin Compose" />
   <img src="https://img.shields.io/badge/OCR-ML%20Kit%20%2B%20PaddleOCR%20v5-1F6FEB?style=flat-square" alt="ML Kit + PaddleOCR v5" />
-  <img src="https://img.shields.io/badge/IA%20Local-LiteRT--LM%20(Gemma%204%20%2F%20Qwen)-E9A825?style=flat-square" alt="LiteRT-LM" />
+  <img src="https://img.shields.io/badge/IA%20Local-LiteRT--LM%20%2B%20llama.cpp%20(BitNet%201.58b)-E9A825?style=flat-square" alt="IA Local" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/Licencia-AGPL--3.0-1F6FEB?style=flat-square" alt="AGPL-3.0" />
+  </a>
   <a href="PRIVACY.md">
     <img src="https://img.shields.io/badge/Privacidad-Sin%20servidores%20propios-2D6A4F?style=flat-square" alt="Privacidad" />
   </a>
@@ -42,7 +45,7 @@ Cuando haces la compra en distintos supermercados, bares, farmacias o gasolinera
 
 **Céntimo** convierte fotos de tickets, PDFs digitales o archivos `.zip` enteros en datos limpios, estructurados y tuyos al 100 %:
 - Funciona **desde el primer segundo sin configurar servidores ni descargar gigabytes**, gracias a su **doble capa OCR integrada** (`ML Kit` + `PaddleOCR v5 Latin ONNX`).
-- Opcionalmente añade **IA local** (`Gemma 4` / `Qwen 3.5` mediante LiteRT-LM) con un **Benchmark interno** que mide tu móvil y te recomienda el modelo ideal.
+- Opcionalmente añade **IA local** (`Centimo-BitNet-2B v2.0` ternario 1.58-bit en `llama.cpp` ARM64, o `Qwen 3.5` / `Gemma 4` mediante `LiteRT-LM` / `llama.cpp`) con un **Benchmark interno** que mide tu móvil y te recomienda el modelo ideal.
 - Guarda tus copias de seguridad, fotos bajo demanda y un **Excel Pro de 6 hojas** directamente en **tu propio Google Drive**.
 
 ---
@@ -92,7 +95,7 @@ flowchart TD
     B -->|"¿Cuadra al céntimo?"| OK1["✅ Guardado al instante"]
     B -->|"Descuadre o arrugas"| C["Capa 2 · PaddleOCR v5 Latin ONNX (~0,8 s)<br/>Integrado en el APK + contraste térmico"]
     C -->|"¿Cuadra al céntimo?"| OK2["✅ Guardado sin tocar el LLM"]
-    C -->|"Aún hay dudas + modelo descargado"| D["Capa 3 · IA local Texto (LiteRT-LM)<br/>Gemma 4 / Qwen 3.5 sobre el mejor OCR"]
+    C -->|"Aún hay dudas + modelo descargado"| D["Capa 3 · IA local Texto (llama.cpp / LiteRT-LM)<br/>BitNet 1.58b / Qwen 3.5 / Gemma 4 + IA-GBNF"]
     D -->|"¿Cuadra o modo lote?"| OK3["✅ Ticket estructurado"]
     D -->|"Ticket individual complejo"| E["Capa 4 · IA Multimodal Visión + OCR<br/>Lee imagen + texto a la vez"]
     E --> OK4["✅ Reconciliado y listo"]
@@ -134,12 +137,13 @@ Desde **IA/Drive → Benchmark IA y Recomendador**, Céntimo detecta tu RAM, nú
 | Motor / Modelo | Descarga | RAM estimada | Visión | Recomendado para |
 | :--- | :---: | :---: | :---: | :--- |
 | **Doble OCR integrado** (`ML Kit` + `PaddleOCR v5`) | **0 MB** *(en el APK)* | < 0,2 GB | — | **Todos los móviles** (resuelve ~85–90 % en < 1 s sin descargas) |
-| **Gemma 4 E2B (Ligero Multimodal)** | 2,59 GB | ~2,6 GB | Sí | Móviles de **6–8 GB RAM** o máxima velocidad con visión |
-| **Qwen 3.5 4B (Texto INT4)** | 2,75 GB | ~3,0 GB | No | Extracción JSON rápida en español sobre texto OCR |
+| [**Centimo-BitNet-2B v2.0 (Ternario 1.58-bit, GGUF)**](https://huggingface.co/RHerAle/Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0) | **0,82 GB** | ~1,0 GB | No | Móviles de **3–5 GB RAM** (ARMv8.0-A+; categorización 15 clases + filtrado de pies con `IA-GBNF` y kernel `TQ2_0 SMLAL`) |
+| **Qwen 3.5 4B (Texto INT4 / GGUF)** | 2,75 GB | ~3,0 GB | No | Extracción JSON rápida en español sobre texto OCR (**6–8+ GB RAM**) |
+| **Gemma 4 E2B (Ligero Multimodal)** | 2,59 GB | ~2,6 GB | Sí | Móviles de **6–8 GB RAM** con visión multimodal |
 | **Qwen 3.5 2B VL (Visión INT8)** | 3,15 GB | ~3,2 GB | Sí | Alternativa compacta multimodal |
-| **Gemma 4 E4B (Multimodal)** | 3,66 GB | ~3,5 GB | Sí | Móviles de **12–16 GB RAM** (máxima precisión en tickets complejos) |
+| **Gemma 4 E4B (Multimodal / GGUF)** | 3,66 GB | ~3,5 GB | Sí | Móviles de **12–16 GB RAM** (máxima precisión en tickets complejos) |
 
-> Todos los modelos se descargan directamente desde **Hugging Face** (con reanudación e importación de archivos `.litertlm` locales) y se ejecutan con `LiteRT-LM` 100 % offline.
+> Todos los modelos se descargan directamente desde **Hugging Face** (con reanudación e importación de archivos `.litertlm` / `.gguf` locales) y se ejecutan 100 % offline mediante `llama.cpp` (ARM KleidiAI + `TQ2_0 SMLAL`) y `LiteRT-LM`.
 
 ---
 
@@ -192,13 +196,20 @@ cd Centimo
 - **Motor OCR + IA local (`ai/`):**
   - `MlKitOcrEngine.kt` + `SpatialReceiptLayoutReconstructor.kt` (Capa 1)
   - `PaddleOcrEngine.kt` + `assets/paddleocr/{det.onnx,rec_latin.onnx,latin_dict.txt}` con `onnxruntime-android` (Capa 2)
+  - `LlamaCppReceiptEngine.kt` + `app/src/main/cpp/centimo_llama_jni.cpp` (motor nativo `llama.cpp` + `IA-GBNF` + `TQ2_0 SMLAL` ARMv8.0-A + KleidiAI)
   - `LiteRtLmReceiptEngine.kt` + `ModelDownloadManager.kt` con `litertlm-android` (Capas 3 y 4)
   - `ReceiptAnalysisCoordinator.kt`, `SpanishDeterministicParser.kt`, `ReceiptJsonParser.kt`, `DeviceAiBenchmark.kt`
 - **Persistencia y sincronización (`data/`, `drive/`, `export/`):** SQLite v5 con migraciones automáticas, `BackupMergeEngine`, `ZipBatchImporter`, `PdfTicketRenderer`, `GoogleDriveSyncManager`, `AppsScriptDriveSyncManager`, `ExcelExporter` (OOXML nativo sin Apache POI)
 - **Analítica y nutrición (`analytics/`, `nutrition/`):** `PriceIntelligenceEngine`, `BudgetAndHabitAnalyzer`, `BillSplitter`, `SmartShoppingListEngine`, `DuplicateReceiptDetector`, `StoreGeocoder`, `OpenFoodFactsClient`, `HealthScoreCalculator`, `DietAnalyzer`
-- **Verificación:** 85 tests unitarios y de migración/UI (`./gradlew testDebugUnitTest`) + Android Lint
+- **Verificación:** 110 tests unitarios y de migración/UI (`./gradlew testDebugUnitTest`) + Android Lint
 
 </details>
+
+---
+
+## Licencia y contribuciones
+
+Este proyecto se distribuye bajo licencia **GNU Affero General Public License v3.0 ([LICENSE](LICENSE))** (ver avisos de terceros en [NOTICE](NOTICE)). Para colaborar o abrir Pull Requests, consulta [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <details>
 <summary><strong>Preguntas frecuentes</strong></summary>

@@ -53,7 +53,9 @@ object ValenciaStoreNormalizer {
     }
 
     private fun isConsum(merchantUpper: String, ocrUpper: String): Boolean =
-        "CONSUM" in merchantUpper || "CONSUM" in ocrUpper || "JUNTOS ES COOPERATIVA" in ocrUpper
+        Regex("""\bCONSUM\b""").containsMatchIn(merchantUpper) ||
+            Regex("""\bCONSUM\b""").containsMatchIn(ocrUpper) ||
+            "JUNTOS ES COOPERATIVA" in ocrUpper
 
     private fun isMercadona(merchantUpper: String, ocrUpper: String): Boolean =
         "MERCADONA" in merchantUpper || "MERCADONA" in ocrUpper || "A-46103834" in ocrUpper
@@ -82,11 +84,20 @@ object ValenciaStoreNormalizer {
     private fun isPharmacy(merchantUpper: String, ocrUpper: String): Boolean =
         listOf("FARMACIA", "PARAFARMACIA", "LCDA.", "LCDO.").any { it in merchantUpper || it in ocrUpper }
 
-    private fun isBarOrRestaurant(merchantUpper: String, ocrUpper: String): Boolean =
-        listOf("RESTAURANTE", "CAFETERIA", "CAFETERÍA", "CERVECERIA", "CERVECERÍA", "TABERNA", "PIZZERIA", "PIZZERÍA", "COMENSALES", "MESA:", "MESA ")
-            .any { it in merchantUpper || it in ocrUpper } ||
-            Regex("""\bBAR\b""").containsMatchIn(merchantUpper) ||
-            Regex("""(?m)^\s*BAR\s+\S+""").containsMatchIn(ocrUpper)
+    private fun isBarOrRestaurant(merchantUpper: String, ocrUpper: String): Boolean {
+        val mClean = java.text.Normalizer.normalize(merchantUpper, java.text.Normalizer.Form.NFD)
+            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+        val oClean = java.text.Normalizer.normalize(ocrUpper, java.text.Normalizer.Form.NFD)
+            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
+        val keywords = listOf(
+            "RESTAURANTE", "CAFETERIA", "CERVECERIA", "TABERNA", "MESON", "ASADOR",
+            "PIZZERIA", "HAMBURGUESERIA", "TAPAS", "GASTROBAR", "KEBAB", "SUSHI",
+            "HELADERIA", "CHURRERIA", "COMENSALES", "MESA:", "MESA "
+        )
+        return keywords.any { it in mClean || it in oClean } ||
+            Regex("""\bBAR\b""").containsMatchIn(mClean) ||
+            Regex("""(?m)^\s*BAR\s+\S+""").containsMatchIn(oClean)
+    }
 
     private fun normalizeConsum(
         branch: String?,
@@ -416,7 +427,7 @@ object ValenciaStoreNormalizer {
         val firstHeader = lines.firstOrNull { line ->
             val lu = line.uppercase()
             !isHqAddress(lu) && line.length >= 3 && !Regex("""^[\d\s/.,:-]+$""").matches(line) &&
-                listOf("FACTURA", "TICKET", "NIF", "CIF", "TEL").none { it in lu }
+                listOf("FACTURA", "TICKET", "NIF", "CIF", "TEL", "MESA", "COMENSALES", "CAMARERO", "PROFORMA", "CUENTA", "COMANDA", "SERVICIO").none { it in lu }
         }
         val resolvedMerchant = cleanIfNotHq(merchantName)
             ?: firstHeader?.let { if (it == it.uppercase()) titleCaseSpanish(it) else it }

@@ -283,6 +283,23 @@ object AiModelCatalog {
             ramEstimateGb = 4.9f,
             supportsVision = false,
             runtime = AiEngineRuntime.LLAMA_CPP
+        ),
+        AiModelSpec(
+            id = "centimo-bitnet-2b-gguf",
+            displayName = "Centimo-BitNet-2B v2.0 (Ternario 1.58-bit)",
+            badge = "Ternario 1.58-bit · 0.82 GB",
+            description = "Modelo ternario nativo 1.58-bit entrenado para tickets españoles (SN-TLoRA + IA-GBNF + kernel ARMv8.0-A TQ2_0 SMLAL). Funciona incluso en móviles de 3 GB de RAM.",
+            fileName = "Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0-TQ2_0.gguf",
+            downloadUrl = "https://huggingface.co/RHerAle/Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0/resolve/main/Centimo-BitNet-1.58b-2B-ES-Receipts-v2.0-TQ2_0.gguf",
+            expectedSizeBytes = 816_236_992L,
+            ramEstimateGb = 1.0f,
+            supportsVision = false,
+            runtime = AiEngineRuntime.LLAMA_CPP,
+            legacyFileNames = listOf(
+                "Centimo-BitNet-2B.gguf",
+                "Centimo-BitNet-2B-v2.gguf",
+                "bitnet-2b-centimo-v19-tq2_0.gguf"
+            )
         )
     )
 

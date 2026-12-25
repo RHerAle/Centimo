@@ -1,0 +1,53 @@
+Céntimo
+Copyright (C) 2026 Ricardo Heredia Alessandrello
+
+This product is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0) with an Additional Permission under Section 7 for linking with
+Google Play Services and Google ML Kit. See LICENSE for full terms.
+
+===========================================================================
+Third-Party Open-Source Components & Attributions
+===========================================================================
+
+Céntimo incorporates or links against the following third-party open-source
+libraries and model assets (each governed by its respective license):
+
+1. llama.cpp (ggml-org/llama.cpp)
+   - License: MIT License
+   - Copyright (c) 2023-2026 The ggml authors
+   - Used via native JNI engine (libcentimo_native.so) for on-device LLM inference.
+
+2. ARM KleidiAI
+   - License: Apache License 2.0
+   - Copyright (c) Arm Limited
+   - Used inside ggml-cpu ARM64 NEON/I8MM/DOTPROD acceleration.
+
+3. PaddleOCR (PP-OCRv4 / PP-OCRv5 Latin ONNX weights)
+   - License: Apache License 2.0
+   - Copyright (c) PaddlePaddle Authors
+   - Bundled ONNX detection/recognition assets in app/src/main/assets/paddleocr/.
+
+4. ONNX Runtime (onnxruntime-android)
+   - License: MIT License
+   - Copyright (c) Microsoft Corporation
+
+5. LiteRT-LM Android (com.google.ai.edge.litertlm)
+   - License: Apache License 2.0
+   - Copyright (c) Google LLC
+
+6. AndroidX, Jetpack Compose, Material 3, Kotlin / kotlinx.*
+   - License: Apache License 2.0
+   - Copyright (c) The Android Open Source Project / JetBrains s.r.o.
+
+7. osmdroid (org.osmdroid:osmdroid-android)
+   - License: Apache License 2.0
+   - Copyright (c) osmdroid contributors
+
+8. Coil (io.coil-kt:coil-compose) & OkHttp (com.squareup.okhttp3:okhttp)
+   - License: Apache License 2.0
+   - Copyright (c) Coil Contributors / Square, Inc.
+
+9. Proprietary Android SDKs (covered by the AGPL-3.0 Section 7 exception):
+   - Google ML Kit (Text Recognition, Document Scanner)
+   - Google Play Services (Auth, Code Scanner)
+   - Subject to Google Play Services / ML Kit Terms of Service.

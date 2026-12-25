@@ -832,6 +832,7 @@ fun SettingsAiDriveScreen(
                                                     }
                                                     if (b.kvReused) add("0-Prefill")
                                                     if (b.specAccepted > 0) add("+${b.specAccepted} spec")
+                                                    if (b.ramRssMb > 0.0) add(String.format(Locale.forLanguageTag("es-ES"), "RSS %.0f MB", b.ramRssMb))
                                                 }.joinToString(" · ")
                                                 val extraSuffix = if (extras.isNotBlank()) " · $extras" else ""
                                                 if (b.decodeTokPerSec > 0.5) {
@@ -1360,22 +1361,34 @@ private fun ModelSpecCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = onDownload,
-                        enabled = !anyDownloadActive,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Descargar")
-                    }
-                    OutlinedButton(
-                        onClick = onImportLocal,
-                        enabled = !anyDownloadActive
-                    ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Archivo local")
+                    if (spec.downloadUrl.isNotBlank()) {
+                        Button(
+                            onClick = onDownload,
+                            enabled = !anyDownloadActive,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Descargar")
+                        }
+                        OutlinedButton(
+                            onClick = onImportLocal,
+                            enabled = !anyDownloadActive
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Archivo local")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onImportLocal,
+                            enabled = !anyDownloadActive,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Importar .gguf local")
+                        }
                     }
                 }
             }

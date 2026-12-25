@@ -220,7 +220,10 @@ class PersonalDictionaryAndBenchmarkTest {
         assertEquals("gemma-4-e2b", DeviceAiBenchmark.recommendModel(mid8, cpuScore = 450).recommendedModelId)
 
         val budget4 = flagship16.copy(totalRamGb = 4.0, availRamGb = 1.4)
-        assertNull(DeviceAiBenchmark.recommendModel(budget4, cpuScore = 250).recommendedModelId)
+        assertEquals("centimo-bitnet-2b-gguf", DeviceAiBenchmark.recommendModel(budget4, cpuScore = 250).recommendedModelId)
+
+        val ultraLow2 = flagship16.copy(totalRamGb = 2.0, availRamGb = 0.6)
+        assertNull(DeviceAiBenchmark.recommendModel(ultraLow2, cpuScore = 150).recommendedModelId)
     }
 
     @Test

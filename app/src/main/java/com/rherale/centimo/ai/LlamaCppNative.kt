@@ -27,7 +27,8 @@ object LlamaCppNative {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
-        useSpeculativeLookup: Boolean
+        useSpeculativeLookup: Boolean,
+        grammar: String = ""
     ): String
 
     @JvmStatic

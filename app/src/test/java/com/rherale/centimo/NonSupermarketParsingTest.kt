@@ -106,4 +106,64 @@ class NonSupermarketParsingTest {
         assertTrue(receipt.items.all { it.category == ExpenseCategory.RESTAURACION_BARES })
         assertTrue(receipt.items.none { it.category.isFoodCategory })
     }
+
+    @Test
+    fun parses_hospitality_cant_desc_pvp_importe_and_ignores_service_noise() {
+        val ocr = """
+            CERVECERIA LA PLAZA
+            C/ Mayor, 12
+            46001 Valencia
+            CUENTA PROFORMA
+            CAMARERO: JUAN
+            MESA: 7
+            COMENSALES: 2
+            COMANDA: 1042
+            SERVICIO: TERRAZA
+            18/10/2026 13:45
+            CANT DESC PVP IMPORTE
+            2 CAÑA 2,50 5,00
+            1 VINO DE MESA 3,00 3,00
+            1 SERVICIO PAN 1,50 1,50
+            1 BRAVAS 5,50 5,50
+            TOTAL 15,00
+            TARJETA
+        """.trimIndent()
+
+        val receipt = SpanishDeterministicParser.parse(ocr)
+
+        assertEquals(ReceiptType.RESTAURANTE_BAR, receipt.receiptType)
+        assertEquals("Cerveceria la Plaza", receipt.merchantName)
+        assertEquals(15.00, receipt.total, 0.01)
+        assertFalse(receipt.needsReview)
+        assertEquals(4, receipt.items.size)
+        assertEquals(2.0, receipt.items[0].quantity, 0.01)
+        assertEquals(2.50, receipt.items[0].unitPrice!!, 0.01)
+        assertEquals(5.00, receipt.items[0].totalPrice, 0.01)
+        assertTrue(receipt.items.all { it.category == ExpenseCategory.RESTAURACION_BARES })
+    }
+
+    @Test
+    fun detects_extended_spanish_hospitality_keywords_accent_insensitively() {
+        val keywords = listOf(
+            "BAR EL RINCON",
+            "CAFETERÍA CENTRAL",
+            "MESÓN DEL SUR",
+            "ASADOR CASTELLANO",
+            "PIZZERÍA NAPOLI",
+            "HAMBURGUESERÍA PRIME",
+            "GASTROBAR NORTE",
+            "DONER KEBAB EXPRESS",
+            "SUSHI BAR TOKYO",
+            "HELADERÍA ARTESANAL",
+            "CHURRERÍA SANTA ANA",
+            "TABERNA DEL PUERTO",
+            "TAPAS DEL CARMEN"
+        )
+        for (name in keywords) {
+            val ocr = "$name\n20/10/2026 20:00\n1 CONSUMICION 4,00\nTOTAL 4,00"
+            val r = SpanishDeterministicParser.parse(ocr)
+            assertEquals("Expected RESTAURANTE_BAR for '$name'", ReceiptType.RESTAURANTE_BAR, r.receiptType)
+            assertEquals("Expected RESTAURACION_BARES for '$name'", ExpenseCategory.RESTAURACION_BARES, r.items.single().category)
+        }
+    }
 }

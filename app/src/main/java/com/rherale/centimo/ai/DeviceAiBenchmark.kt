@@ -44,6 +44,7 @@ data class BackendBenchmarkResult(
     val kvReused: Boolean = false,
     val validItemsCount: Int = -1,
     val expectedItemsCount: Int = 0,
+    val ramRssMb: Double = 0.0,
     val error: String? = null
 ) {
     val isSuccess: Boolean get() = error == null
@@ -152,6 +153,7 @@ object DeviceAiBenchmark {
 
         // Estimaciones en Modo Enriquecedor Turbo (~40–90 tokens de salida)
         val estimates = linkedMapOf(
+            "centimo-bitnet-2b-gguf" to round1(1.4 * speedFactor),
             "gemma-4-e2b" to round1(3.2 * speedFactor),
             "qwen-3.5-4b" to round1(4.5 * speedFactor),
             "qwen-3.5-2b-vl" to round1(5.2 * speedFactor),
@@ -177,17 +179,30 @@ object DeviceAiBenchmark {
             ?: if (hardware.hasVulkanGpu) AcceleratorPreference.AUTO else AcceleratorPreference.CPU
 
         val isArm64 = hardware.primaryAbi.contains("64")
-        if (!isArm64 || hardware.totalRamGb < 5.5 || hardware.freeStorageGb < 2.8) {
+        if (!isArm64 || hardware.totalRamGb < 2.5 || hardware.freeStorageGb < 1.2) {
             val reason = when {
-                !isArm64 -> "Tu dispositivo es de 32 bits; los modelos LiteRT-LM requieren ARM64. Usa el Doble OCR integrado (ML Kit + PaddleOCR v5)."
-                hardware.totalRamGb < 5.5 -> "Con ${hardware.totalRamGb} GB de RAM un LLM local podría cerrar la app. La doble capa ML Kit + PaddleOCR v5 integrada resuelve tickets en <1 s."
-                else -> "Espacio libre ajustado (${hardware.freeStorageGb} GB). Libera al menos 3 GB para un LLM o usa el Doble OCR integrado."
+                !isArm64 -> "Tu dispositivo es de 32 bits; los modelos locales requieren ARM64. Usa el Doble OCR integrado (ML Kit + PaddleOCR v5)."
+                hardware.totalRamGb < 2.5 -> "Con ${hardware.totalRamGb} GB de RAM un LLM local podría cerrar la app. La doble capa ML Kit + PaddleOCR v5 integrada resuelve tickets en <1 s."
+                else -> "Espacio libre ajustado (${hardware.freeStorageGb} GB). Libera al menos 1.2 GB para Centimo-BitNet-2B o usa el Doble OCR integrado."
             }
             return ModelRecommendation(
                 recommendedModelId = null,
                 recommendedLabel = "Solo Doble OCR (ML Kit + PaddleOCR v5)",
                 tierBadge = "Ligero · Sin descargas",
                 reasoning = reason,
+                suggestedMode = AnalysisMode.HYBRID_SMART,
+                suggestedAccelerator = AcceleratorPreference.CPU,
+                estimatedSecondsByModelId = estimates
+            )
+        }
+
+        if (hardware.totalRamGb < 5.5 || hardware.freeStorageGb < 2.8) {
+            val bitnet = AiModelCatalog.byId("centimo-bitnet-2b-gguf")
+            return ModelRecommendation(
+                recommendedModelId = bitnet.id,
+                recommendedLabel = bitnet.displayName,
+                tierBadge = "Ternario 1.58-bit · ${hardware.totalRamGb} GB RAM",
+                reasoning = "Con ${hardware.totalRamGb} GB de RAM y ${hardware.freeStorageGb} GB libres, Centimo-BitNet-2B (0.82 GB, ~1 GB pico de RAM) categoriza tickets y filtra pies de pago de forma estable sin colapsar la memoria.",
                 suggestedMode = AnalysisMode.HYBRID_SMART,
                 suggestedAccelerator = AcceleratorPreference.CPU,
                 estimatedSecondsByModelId = estimates
@@ -340,7 +355,8 @@ object DeviceAiBenchmark {
 
             val expectedProbeItems = 5
             if (activeSpec.runtime == AiEngineRuntime.LLAMA_CPP && llamaEngine != null) {
-                llmNpuStatus = "KleidiAI ($nativeFeatures)"
+                llmNpuStatus = "KleidiAI ($nativeFeatures) · IA-GBNF"
+                val probeGrammar = ReceiptPrompts.buildIndexAnchoredEnrichGrammar(List(expectedProbeItems) { it })
                 val probes = listOf(
                     "Frío (carga + prefill)" to probePrompt1,
                     "Zero-Prefill KV-Cache" to probePrompt2
@@ -354,11 +370,13 @@ object DeviceAiBenchmark {
                                 modelFile = modelFile,
                                 spec = activeSpec,
                                 userPrompt = prompt,
-                                useSpeculativeLookup = true
+                                useSpeculativeLookup = false,
+                                grammar = probeGrammar
                             )
                         }
                     }
                     val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    val rssMb = readProcessRssMb()
                     when {
                         res == null -> {
                             llamaEngine.cancelActiveInference()
@@ -366,6 +384,7 @@ object DeviceAiBenchmark {
                                 accelerator = AcceleratorPreference.CPU,
                                 backendLabel = phaseLabel,
                                 wallMs = elapsed,
+                                ramRssMb = rssMb,
                                 error = "Timeout >45 s"
                             )
                         }
@@ -385,7 +404,8 @@ object DeviceAiBenchmark {
                                 specAccepted = m.specAccepted,
                                 kvReused = m.kvReused,
                                 validItemsCount = validCount,
-                                expectedItemsCount = expectedProbeItems
+                                expectedItemsCount = expectedProbeItems,
+                                ramRssMb = rssMb
                             )
                         }
                         else -> {
@@ -393,6 +413,7 @@ object DeviceAiBenchmark {
                                 accelerator = AcceleratorPreference.CPU,
                                 backendLabel = phaseLabel,
                                 wallMs = elapsed,
+                                ramRssMb = rssMb,
                                 error = res.exceptionOrNull()?.message?.take(60) ?: "Error"
                             )
                         }
@@ -580,6 +601,14 @@ object DeviceAiBenchmark {
         }
         return bmp
     }
+
+    private fun readProcessRssMb(): Double = runCatching {
+        java.io.File("/proc/self/status").useLines { lines ->
+            val vmRss = lines.firstOrNull { it.startsWith("VmRSS:") } ?: return 0.0
+            val kb = Regex("""(\d+)""").find(vmRss)?.groupValues?.get(1)?.toDoubleOrNull() ?: return 0.0
+            round1(kb / 1024.0)
+        }
+    }.getOrDefault(0.0)
 
     private fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0
 }

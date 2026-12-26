@@ -338,7 +338,8 @@ fun ReceiptDetailScreen(
                             )
                             Text(
                                 text = "Suma líneas: ${Formatters.euro(itemsSum)} · Total ticket: ${Formatters.euro(receipt.total)}",
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (ok) Color(0xFF1F4D37) else Color(0xFF4A3100)
                             )
                         }
                     }

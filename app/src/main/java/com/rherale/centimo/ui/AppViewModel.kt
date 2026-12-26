@@ -918,7 +918,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     createdAt = receipt.createdAt
                 )
                 repository.updateReceipt(merged)
-                _statusMessage.value = "Re-analizada con ${merged.analysisEngine} (${merged.items.size} artículos)"
+                val failReason = coordinator.lastAiFailureReason
+                val failSuffix = if (!merged.isAnalyzedByAi && !failReason.isNullOrBlank()) {
+                    " · IA: $failReason"
+                } else {
+                    ""
+                }
+                _statusMessage.value = "Re-analizada con ${merged.analysisEngine} (${merged.items.size} artículos)$failSuffix"
             } catch (t: Throwable) {
                 _statusMessage.value = "Error en re-análisis: ${t.message}"
             } finally {

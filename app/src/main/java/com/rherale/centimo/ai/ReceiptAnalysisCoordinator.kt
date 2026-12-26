@@ -259,16 +259,22 @@ class ReceiptAnalysisCoordinator(
         }
 
         // Vía Delta-Only Sparse Enrichment (hasta 5×–8× más rápido):
-        // si OCR ya clavó precios y cantidades, enviamos al LLM SOLO los artículos ambiguos o abreviados.
-        if (canUseTurboEnricher(deterministic, mode)) {
-            val ambiguousIndices = SpanishDeterministicParser.selectAmbiguousItemIndices(
-                deterministic.items,
-                categoryRules
-            )
-            if (ambiguousIndices.isEmpty()) {
+        // si OCR ya clavó precios y cantidades (o el modelo es un enricher dedicado como BitNet v2.0),
+        // enviamos al LLM el formato compacto `[[i,"Nombre",c],...]` con IA-GBNF.
+        val isEnrichOnly = isEnrichOnlyModel(spec)
+        if (canUseTurboEnricher(deterministic, mode, spec)) {
+            val targetIndices = if (isEnrichOnly && deterministic.needsReview) {
+                deterministic.items.indices.toList()
+            } else {
+                SpanishDeterministicParser.selectAmbiguousItemIndices(
+                    deterministic.items,
+                    categoryRules
+                )
+            }
+            if (targetIndices.isEmpty()) {
                 return deterministic.copy(analysisEngine = "${spec.id}-turbo-texto")
             }
-            val indexedItems = ambiguousIndices.map { idx ->
+            val indexedItems = targetIndices.map { idx ->
                 val it = deterministic.items[idx]
                 idx to it.rawName.ifBlank { it.normalizedName }
             }
@@ -276,14 +282,15 @@ class ReceiptAnalysisCoordinator(
                 merchantName = deterministic.merchantName,
                 indexedItems = indexedItems
             )
-            val enrichGrammar = if (useLlamaCpp) ReceiptPrompts.buildIndexAnchoredEnrichGrammar(ambiguousIndices) else ""
+            val enrichGrammar = if (useLlamaCpp) ReceiptPrompts.buildIndexAnchoredEnrichGrammar(targetIndices) else ""
+            var enrichError: Throwable? = null
             val enrichRun = runCatching {
                 val res = if (useLlamaCpp) {
                     llamaEngine!!.enrichItemsFast(modelFile, spec, enrichPrompt, accelerator, grammar = enrichGrammar)
                 } else {
                     aiEngine.enrichItemsFast(modelFile, spec, accelerator, enrichPrompt)
                 }
-                val preserveNames = spec.id == "centimo-bitnet-2b-gguf"
+                val preserveNames = isEnrichOnly
                 ReceiptJsonParser.applyEnrichmentJson(
                     baseReceipt = deterministic,
                     jsonText = res.text,
@@ -291,6 +298,9 @@ class ReceiptAnalysisCoordinator(
                     categoryRules = categoryRules,
                     preserveDisplayNames = preserveNames
                 )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                enrichError = err
             }.getOrNull() ?: if (!useLlamaCpp && aiEngine.isSpeculativeActive) {
                 // Protección automática: si SpeculativeDecodingMode.ADAPTIVE truncó el JSON,
                 // desactivamos Speculative durante la sesión y reintentamos en FP16 estándar.
@@ -308,8 +318,40 @@ class ReceiptAnalysisCoordinator(
                 null
             }
             if (enrichRun != null) {
+                if (isEnrichOnly && enrichRun.needsReview && allowVisionEscalation && mode == AnalysisMode.HYBRID_SMART) {
+                    val visionFallback = modelManager.findDownloadedVisionModel(spec.id)
+                    if (visionFallback != null) {
+                        val (visionSpec, visionFile) = visionFallback
+                        return runCatching {
+                            val jpegBytes = ocrEngine.prepareVisionJpeg(imageFile)
+                            val visionJson = aiEngine.analyzeWithVision(visionFile, visionSpec, accelerator, jpegBytes, ocrText)
+                            val secondPass = ReceiptJsonParser.parse(
+                                jsonText = visionJson,
+                                rawOcrText = ocrText,
+                                imagePath = imageFile.absolutePath,
+                                imageSha256 = imageSha256,
+                                analysisEngine = "${visionSpec.id}-vision",
+                                categoryRules = categoryRules
+                            )
+                            if (!secondPass.needsReview ||
+                                kotlin.math.abs(secondPass.discrepancyAmount) < kotlin.math.abs(enrichRun.discrepancyAmount)
+                            ) {
+                                secondPass
+                            } else {
+                                enrichRun
+                            }
+                        }.getOrDefault(enrichRun)
+                    }
+                }
                 return enrichRun
             }
+            if (isEnrichOnly) {
+                if (enrichError != null) throw enrichError!!
+                return null
+            }
+        }
+        if (isEnrichOnly) {
+            throw IllegalStateException("OCR sin artículos detectados para clasificar")
         }
 
         // Paso 1 completo: OCR espacial + IA de texto (cuando hay descuadre real o faltan artículos)
@@ -430,13 +472,24 @@ class ReceiptAnalysisCoordinator(
          * ya cuadra aritméticamente el ticket al céntimo, reconoce el comercio/fecha y clasifica
          * prácticamente todos los artículos, evita la inferencia LLM (~15-60 s/ticket).
          */
+        fun isEnrichOnlyModel(spec: AiModelSpec): Boolean =
+            spec.id == "centimo-bitnet-2b-gguf"
+
         /**
          * Determina si un ticket puede usar el Modo Enriquecedor Turbo (~5× más rápido):
          * precios/cantidades ya extraídos limpiamente por OCR; la IA solo refina nombres y categorías.
+         * Para modelos entrenados exclusivamente como enricher (`centimo-bitnet-2b-gguf`),
+         * siempre se enruta por esta vía mientras haya artículos detectados por OCR.
          */
-        fun canUseTurboEnricher(deterministic: Receipt, mode: AnalysisMode): Boolean {
+        fun canUseTurboEnricher(
+            deterministic: Receipt,
+            mode: AnalysisMode,
+            spec: AiModelSpec? = null
+        ): Boolean {
+            if (deterministic.items.isEmpty()) return false
+            if (spec != null && isEnrichOnlyModel(spec)) return true
             if (mode == AnalysisMode.VISION_PLUS_OCR) return false
-            if (deterministic.items.isEmpty() || deterministic.total <= 0.0) return false
+            if (deterministic.total <= 0.0) return false
             if (!deterministic.needsReview) return true
             return deterministic.items.size >= 2 && kotlin.math.abs(deterministic.discrepancyAmount) <= 0.15
         }

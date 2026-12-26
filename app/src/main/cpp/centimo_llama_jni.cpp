@@ -5,6 +5,9 @@
 #if defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP (1UL << 20)
+#endif
 #ifndef HWCAP2_I8MM
 #define HWCAP2_I8MM (1UL << 13)
 #endif
@@ -253,13 +256,17 @@ Java_com_rherale_centimo_ai_LlamaCppNative_nativeGetCpuFeatures(JNIEnv * env, jc
     std::string feat;
     if (ggml_cpu_has_neon()) feat += "NEON ";
     if (ggml_cpu_has_fp16_va()) feat += "FP16 ";
-    if (ggml_cpu_has_dotprod()) feat += "DOTPROD ";
+    bool has_dotprod = ggml_cpu_has_dotprod() != 0;
     bool has_i8mm = ggml_cpu_has_matmul_int8() != 0;
 #if defined(__aarch64__) && defined(__linux__)
+    if ((getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0) {
+        has_dotprod = true;
+    }
     if ((getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0) {
         has_i8mm = true;
     }
 #endif
+    if (has_dotprod) feat += "DOTPROD ";
     if (has_i8mm) feat += "I8MM ";
 #ifdef GGML_USE_CPU_KLEIDIAI
     feat += "KleidiAI ";

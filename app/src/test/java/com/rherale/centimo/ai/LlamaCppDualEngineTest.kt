@@ -322,4 +322,34 @@ class LlamaCppDualEngineTest {
         assertEquals("Pan barra rústico", preserved.items[0].normalizedName)
         assertEquals(com.rherale.centimo.domain.ExpenseCategory.PANADERIA_BOLLERIA, preserved.items[0].category)
     }
+
+    @Test
+    fun `BitNet v2_0 always routes through turbo IA-GBNF enricher even with large discrepancy or vision mode`() {
+        val bitnet = AiModelCatalog.byId("centimo-bitnet-2b-gguf")
+        val qwen = AiModelCatalog.byId("qwen-3.5-4b")
+        val unreconciled = com.rherale.centimo.domain.Receipt(
+            merchantName = "Consum",
+            total = 20.67,
+            needsReview = true,
+            discrepancyAmount = 3.15,
+            items = listOf(
+                com.rherale.centimo.domain.ReceiptItem(
+                    rawName = "YOGUR NAT.P8 DANONE",
+                    normalizedName = "Yogur nat.p8 danone",
+                    category = com.rherale.centimo.domain.ExpenseCategory.LACTEOS_HUEVOS,
+                    totalPrice = 1.99
+                )
+            )
+        )
+        assertTrue(ReceiptAnalysisCoordinator.isEnrichOnlyModel(bitnet))
+        assertFalse(ReceiptAnalysisCoordinator.isEnrichOnlyModel(qwen))
+
+        assertTrue(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled, com.rherale.centimo.domain.AnalysisMode.OCR_PLUS_LLM_TEXT, bitnet))
+        assertTrue(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled, com.rherale.centimo.domain.AnalysisMode.HYBRID_SMART, bitnet))
+        assertTrue(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled, com.rherale.centimo.domain.AnalysisMode.VISION_PLUS_OCR, bitnet))
+
+        assertFalse(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled, com.rherale.centimo.domain.AnalysisMode.OCR_PLUS_LLM_TEXT, qwen))
+        assertFalse(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled, com.rherale.centimo.domain.AnalysisMode.VISION_PLUS_OCR, qwen))
+        assertFalse(ReceiptAnalysisCoordinator.canUseTurboEnricher(unreconciled.copy(items = emptyList()), com.rherale.centimo.domain.AnalysisMode.OCR_PLUS_LLM_TEXT, bitnet))
+    }
 }
